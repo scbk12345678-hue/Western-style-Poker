@@ -1,0 +1,826 @@
+/**
+ * 21点 Blackjack 模块（由原 game.js 重构）
+ * 对外接口：window.BlackjackGame = { init(), reset(), destroy() }
+ *
+ * 设计要点：
+ * - 所有定时器统一登记，destroy() 时全部清理并中断未完成的异步流程
+ * - destroy() 会清空桌面卡牌 / 下注筹码 / 状态，保证切走后无残留
+ * - 音效实例由外壳（window.CasinoSound）统一提供，与德州扑克共用
+ */
+(() => {
+  "use strict";
+
+  const DECK_COUNT = 6;
+  const TOTAL_CARDS = DECK_COUNT * 52; // 312 张
+  const RESHUFFLE_THRESHOLD = Math.floor(TOTAL_CARDS * 0.2); // 62 张 (<20% 自动洗牌)
+  const INITIAL_BANKROLL = 1000;
+
+  const SUITS = [
+    { symbol: "♠", color: "black" },
+    { symbol: "♥", color: "red" },
+    { symbol: "♦", color: "red" },
+    { symbol: "♣", color: "black" },
+  ];
+  const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+
+  const ABORT = { name: "AbortError" };
+
+  let el = {};
+  let state = null;
+  let gen = 0;
+  const timers = new Map();
+  let bound = false;
+  let sound = null;
+  let toastTimer = null;
+
+  /* ===== 异步与定时器管理 ===== */
+  function sleep(ms) {
+    return new Promise((resolve, reject) => {
+      const id = setTimeout(() => {
+        timers.delete(id);
+        resolve();
+      }, ms);
+      timers.set(id, reject);
+    });
+  }
+
+  function abortPending() {
+    timers.forEach((reject, id) => {
+      clearTimeout(id);
+      reject(ABORT);
+    });
+    timers.clear();
+  }
+
+  function run(task) {
+    task().catch((err) => {
+      if (err !== ABORT) console.error("[Blackjack]", err);
+    });
+  }
+
+  /* ===== 工具函数 ===== */
+  function formatMoney(amount) {
+    const formatted = Number.isInteger(amount) ? amount.toLocaleString("en-US") : amount.toFixed(1);
+    return `$${formatted}`;
+  }
+
+  function showToast(msg, duration = 3000) {
+    if (!el.toastBanner) return;
+    el.toastBanner.textContent = msg;
+    el.toastBanner.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.toastBanner.classList.remove("show"), duration);
+  }
+
+  function getCardPoint(card) {
+    if (card.rank === "A") return 11;
+    if (["K", "Q", "J", "10"].includes(card.rank)) return 10;
+    return parseInt(card.rank, 10);
+  }
+
+  function evaluateHand(cards, isSplitHand = false) {
+    let total = 0;
+    let aces = 0;
+
+    for (const card of cards) {
+      if (card.rank === "A") {
+        aces += 1;
+        total += 11;
+      } else {
+        total += getCardPoint(card);
+      }
+    }
+
+    while (total > 21 && aces > 0) {
+      total -= 10;
+      aces -= 1;
+    }
+
+    const isSoft = aces > 0;
+    const isBust = total > 21;
+    const isBlackjack = !isSplitHand && cards.length === 2 && total === 21;
+
+    return { total, isSoft, isBust, isBlackjack };
+  }
+
+  function formatScoreText(evalResult, isFinal = false) {
+    if (evalResult.isBlackjack) return "BJ 21";
+    if (evalResult.isBust) return `爆牌 ${evalResult.total}`;
+    if (!isFinal && evalResult.isSoft && evalResult.total < 21) {
+      return `${evalResult.total - 10} / ${evalResult.total}`;
+    }
+    return `${evalResult.total}`;
+  }
+
+  /* ===== 状态 ===== */
+  function createState() {
+    return {
+      shoe: [],
+      bankroll: INITIAL_BANKROLL,
+      betChips: [],
+      lastBetChips: [],
+      phase: "betting", // betting | dealing | player | dealer | roundOver
+      dealerCards: [],
+      dealerHoleHidden: true,
+      playerHands: [],
+      activeHandIndex: 0,
+      isBusy: false,
+    };
+  }
+
+  /* ===== 6副牌洗牌与发牌靴 ===== */
+  function buildAndShuffleShoe(announce = false) {
+    const shoe = [];
+    for (let d = 0; d < DECK_COUNT; d++) {
+      for (const suit of SUITS) {
+        for (const rank of RANKS) {
+          shoe.push({ rank, suit: suit.symbol, color: suit.color });
+        }
+      }
+    }
+    for (let i = shoe.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shoe[i], shoe[j]] = [shoe[j], shoe[i]];
+    }
+    state.shoe = shoe;
+    updateShoeUI();
+
+    if (announce) {
+      sound.playShuffle();
+      showToast("牌库剩余不足 20%，已自动重新洗牌（6副牌 / 312张）", 3400);
+    }
+  }
+
+  function drawFromShoe() {
+    if (state.shoe.length === 0) buildAndShuffleShoe(true);
+    const card = state.shoe.pop();
+    updateShoeUI();
+    return card;
+  }
+
+  function checkShoeThresholdBeforeRound() {
+    if (state.shoe.length <= RESHUFFLE_THRESHOLD) buildAndShuffleShoe(true);
+  }
+
+  function updateShoeUI() {
+    const remaining = state.shoe.length;
+    const pct = Math.max(0, (remaining / TOTAL_CARDS) * 100);
+    if (el.shoeProgressFill) {
+      el.shoeProgressFill.style.width = `${pct}%`;
+      el.shoeProgressFill.classList.toggle("low", remaining <= RESHUFFLE_THRESHOLD);
+    }
+    updateTopStats();
+  }
+
+  /* ===== 卡牌 DOM 与动画 ===== */
+  function createCardElement(card, faceDown = false) {
+    const slot = document.createElement("div");
+    slot.className = "card-slot";
+
+    const inner = document.createElement("div");
+    inner.className = "card-inner" + (faceDown ? " is-flipped" : "");
+
+    const front = document.createElement("div");
+    front.className = `card-face card-front ${card.color}`;
+    front.innerHTML = `
+      <div class="card-corner top">
+        <span class="card-rank">${card.rank}</span>
+        <span class="card-suit-small">${card.suit}</span>
+      </div>
+      <div class="card-center-suit">${card.suit}</div>
+      <div class="card-corner bottom">
+        <span class="card-rank">${card.rank}</span>
+        <span class="card-suit-small">${card.suit}</span>
+      </div>
+    `;
+
+    const back = document.createElement("div");
+    back.className = "card-face card-back";
+    back.innerHTML = `
+      <div class="card-back-pattern">
+        <div class="card-back-emblem">♠</div>
+      </div>
+    `;
+
+    inner.appendChild(front);
+    inner.appendChild(back);
+    slot.appendChild(inner);
+    return slot;
+  }
+
+  /** 让已渲染的牌位从牌靴位置飞入 */
+  async function animateSlot(slot) {
+    if (!slot || !el.shoeOrigin) return;
+    const cardRect = slot.getBoundingClientRect();
+    const shoeRect = el.shoeOrigin.getBoundingClientRect();
+    const dx = shoeRect.left + shoeRect.width / 2 - (cardRect.left + cardRect.width / 2);
+    const dy = shoeRect.top + shoeRect.height / 2 - (cardRect.top + cardRect.height / 2);
+
+    slot.style.setProperty("--deal-x", `${dx}px`);
+    slot.style.setProperty("--deal-y", `${dy}px`);
+    slot.classList.add("dealing-init");
+
+    void slot.offsetWidth;
+    sound.playCardSlide();
+
+    slot.classList.remove("dealing-init");
+    slot.classList.add("dealing-animate");
+
+    await sleep(360);
+    slot.classList.remove("dealing-animate");
+  }
+
+  /* ===== UI 渲染 ===== */
+  function getCurrentBetTotal() {
+    return state.betChips.reduce((sum, v) => sum + v, 0);
+  }
+
+  function renderBankrollAndBet() {
+    const totalBet = getCurrentBetTotal();
+    el.currentBetDisplay.textContent = formatMoney(totalBet);
+    el.betCircle.classList.toggle("has-bet", totalBet > 0);
+
+    el.betChipsStack.innerHTML = "";
+    const isBetting = state.phase === "betting" && !state.isBusy;
+    state.betChips.forEach((val, idx) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = `placed-chip val-${val}` + (isBetting ? "" : " locked");
+      chip.textContent = `$${val}`;
+      chip.title = isBetting ? `点击撤回 $${val} 筹码` : `已下注 $${val}`;
+      if (isBetting) chip.addEventListener("click", () => removeBetChip(idx));
+      el.betChipsStack.appendChild(chip);
+    });
+
+    el.chipRack.querySelectorAll(".casino-chip").forEach((btn) => {
+      const val = parseInt(btn.dataset.value, 10);
+      btn.disabled = !isBetting || state.bankroll < val;
+    });
+
+    el.betHint.style.visibility = isBetting ? "visible" : "hidden";
+    updateTopStats();
+  }
+
+  function updateTopStats() {
+    if (!window.CasinoShell) return;
+    window.CasinoShell.setStats(
+      "余额 BANKROLL",
+      formatMoney(state.bankroll),
+      "牌靴 SHOE",
+      `${state.shoe.length} / ${TOTAL_CARDS}`
+    );
+  }
+
+  function renderDealer() {
+    el.dealerCards.innerHTML = "";
+    state.dealerCards.forEach((card, idx) => {
+      const isHidden = idx === 1 && state.dealerHoleHidden;
+      el.dealerCards.appendChild(createCardElement(card, isHidden));
+    });
+    updateDealerScoreUI();
+  }
+
+  function updateDealerScoreUI() {
+    if (state.dealerCards.length === 0) {
+      el.dealerScore.textContent = "--";
+      el.dealerScore.className = "score-badge";
+      return;
+    }
+
+    if (state.dealerHoleHidden) {
+      const upVal = getCardPoint(state.dealerCards[0]);
+      el.dealerScore.textContent = `${upVal} + ?`;
+      el.dealerScore.className = "score-badge";
+      return;
+    }
+
+    const evalRes = evaluateHand(state.dealerCards, false);
+    el.dealerScore.textContent = formatScoreText(evalRes, true);
+    el.dealerScore.className = "score-badge";
+    if (evalRes.isBust) el.dealerScore.classList.add("bust");
+    if (evalRes.isBlackjack) el.dealerScore.classList.add("blackjack");
+  }
+
+  function renderPlayerHands() {
+    el.playerHands.innerHTML = "";
+    if (state.playerHands.length === 0) return;
+
+    state.playerHands.forEach((hand, idx) => {
+      const box = document.createElement("div");
+      const isActive = state.phase === "player" && idx === state.activeHandIndex;
+      box.className = "hand-box" + (isActive ? " active-hand" : "");
+
+      const evalRes = evaluateHand(hand.cards, hand.isSplit);
+      const isFinal = state.phase !== "player" || hand.stood || evalRes.isBust || evalRes.total === 21;
+
+      const meta = document.createElement("div");
+      meta.className = "hand-meta";
+
+      const scoreBadge = document.createElement("span");
+      scoreBadge.className = "score-badge";
+      if (evalRes.isBust) scoreBadge.classList.add("bust");
+      if (evalRes.isBlackjack) scoreBadge.classList.add("blackjack");
+      scoreBadge.textContent = formatScoreText(evalRes, isFinal);
+
+      const betTag = document.createElement("span");
+      betTag.className = "hand-bet-tag";
+      betTag.textContent = `下注 ${formatMoney(hand.bet)}${hand.doubled ? " (2x)" : ""}`;
+
+      meta.appendChild(scoreBadge);
+      meta.appendChild(betTag);
+
+      if (hand.result) {
+        const resBadge = document.createElement("span");
+        resBadge.className = `hand-result-badge ${hand.result}`;
+        resBadge.textContent = hand.resultLabel;
+        meta.appendChild(resBadge);
+      }
+
+      const cardsRow = document.createElement("div");
+      cardsRow.className = "cards-row";
+      cardsRow.id = `player-hand-cards-${idx}`;
+      hand.cards.forEach((card) => cardsRow.appendChild(createCardElement(card, false)));
+
+      box.appendChild(meta);
+      box.appendChild(cardsRow);
+      el.playerHands.appendChild(box);
+    });
+  }
+
+  function updateActionButtons() {
+    el.bettingActions.classList.toggle("hidden", state.phase !== "betting");
+    el.playActions.classList.toggle("hidden", state.phase !== "player");
+    el.roundOverActions.classList.toggle("hidden", state.phase !== "roundOver");
+
+    if (state.phase === "betting") {
+      const hasBet = state.betChips.length > 0;
+      const lastTotal = state.lastBetChips.reduce((s, v) => s + v, 0);
+      el.clearBetBtn.disabled = state.isBusy || !hasBet;
+      el.dealBtn.disabled = state.isBusy || !hasBet;
+      el.rebetBtn.disabled = state.isBusy || lastTotal === 0 || state.bankroll < lastTotal;
+    }
+
+    if (state.phase === "player") {
+      const hand = state.playerHands[state.activeHandIndex];
+      const canAct = !state.isBusy && hand && !hand.stood;
+      const canDouble = canAct && hand.cards.length === 2 && !hand.doubled && state.bankroll >= hand.bet;
+      const canSplit =
+        canAct &&
+        hand.cards.length === 2 &&
+        state.playerHands.length < 4 &&
+        getCardPoint(hand.cards[0]) === getCardPoint(hand.cards[1]) &&
+        state.bankroll >= hand.bet;
+
+      el.hitBtn.disabled = !canAct;
+      el.standBtn.disabled = !canAct;
+      el.doubleBtn.disabled = !canDouble;
+      el.splitBtn.disabled = !canSplit;
+    }
+
+    if (state.phase === "roundOver") {
+      el.newRoundBtn.disabled = state.isBusy;
+    }
+  }
+
+  function syncUI(rebuildCards = true) {
+    renderBankrollAndBet();
+    if (rebuildCards) {
+      renderDealer();
+      renderPlayerHands();
+    } else {
+      updateDealerScoreUI();
+    }
+    updateActionButtons();
+  }
+
+  /* ===== 下注交互 ===== */
+  function addBetChip(value) {
+    if (state.phase !== "betting" || state.isBusy) return;
+    if (state.bankroll < value) {
+      showToast("余额不足，请选择更小面值的筹码或重置余额");
+      return;
+    }
+    state.bankroll -= value;
+    state.betChips.push(value);
+    sound.playChip(value * 0.4);
+    syncUI(false);
+  }
+
+  function removeBetChip(index) {
+    if (state.phase !== "betting" || state.isBusy) return;
+    const [removed] = state.betChips.splice(index, 1);
+    if (removed !== undefined) {
+      state.bankroll += removed;
+      sound.playChip(-300);
+      syncUI(false);
+    }
+  }
+
+  function clearBet() {
+    if (state.phase !== "betting" || state.isBusy || state.betChips.length === 0) return;
+    state.bankroll += getCurrentBetTotal();
+    state.betChips = [];
+    sound.playChip(-400);
+    syncUI(false);
+  }
+
+  function rebetLastRound() {
+    if (state.phase !== "betting" || state.isBusy || state.lastBetChips.length === 0) return;
+    const needed = state.lastBetChips.reduce((s, v) => s + v, 0);
+    clearBet();
+    if (state.bankroll < needed) {
+      showToast("余额不足以重复上局下注");
+      return;
+    }
+    state.bankroll -= needed;
+    state.betChips = [...state.lastBetChips];
+    sound.playChip(120);
+    syncUI(false);
+  }
+
+  /* ===== 发牌与回合流程 ===== */
+  async function startRound() {
+    if (state.phase !== "betting" || state.isBusy) return;
+    const totalBet = getCurrentBetTotal();
+    if (totalBet <= 0) return;
+
+    state.isBusy = true;
+    state.lastBetChips = [...state.betChips];
+    state.phase = "dealing";
+    state.dealerCards = [];
+    state.dealerHoleHidden = true;
+    state.playerHands = [
+      {
+        cards: [],
+        bet: totalBet,
+        isSplit: false,
+        doubled: false,
+        stood: false,
+        result: null,
+        resultLabel: "",
+      },
+    ];
+    state.activeHandIndex = 0;
+
+    el.roundMessage.textContent = "正在发牌...";
+    syncUI(true);
+
+    checkShoeThresholdBeforeRound();
+
+    // 玩家第1张
+    state.playerHands[0].cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector("#player-hand-cards-0 .card-slot:last-child"));
+
+    // 庄家第1张（明牌）
+    state.dealerCards.push(drawFromShoe());
+    renderDealer();
+    await animateSlot(el.dealerCards.lastElementChild);
+
+    // 玩家第2张
+    state.playerHands[0].cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector("#player-hand-cards-0 .card-slot:last-child"));
+
+    // 庄家第2张（暗牌）
+    state.dealerCards.push(drawFromShoe());
+    renderDealer();
+    await animateSlot(el.dealerCards.lastElementChild);
+
+    const playerEval = evaluateHand(state.playerHands[0].cards, false);
+    const dealerEval = evaluateHand(state.dealerCards, false);
+
+    if (playerEval.isBlackjack || dealerEval.isBlackjack) {
+      await revealDealerHoleCard();
+      await settleRound();
+      return;
+    }
+
+    state.phase = "player";
+    state.isBusy = false;
+    el.roundMessage.textContent = "轮到你行动：要牌、停牌、双倍或分牌";
+    syncUI(true);
+  }
+
+  async function revealDealerHoleCard() {
+    if (!state.dealerHoleHidden) return;
+    state.dealerHoleHidden = false;
+    const holeInner = el.dealerCards.querySelectorAll(".card-inner")[1];
+    if (holeInner) {
+      sound.playCardFlip();
+      holeInner.classList.remove("is-flipped");
+      await sleep(580);
+    }
+    updateDealerScoreUI();
+  }
+
+  /* ===== 玩家操作 ===== */
+  async function playerHit() {
+    if (state.phase !== "player" || state.isBusy) return;
+    state.isBusy = true;
+    updateActionButtons();
+
+    const hand = state.playerHands[state.activeHandIndex];
+    hand.cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex} .card-slot:last-child`));
+
+    const evalRes = evaluateHand(hand.cards, hand.isSplit);
+    renderPlayerHands();
+
+    if (evalRes.isBust || evalRes.total === 21) {
+      if (evalRes.isBust) sound.playLose();
+      hand.stood = true;
+      await sleep(320);
+      await advanceToNextHandOrDealer();
+    } else {
+      state.isBusy = false;
+      updateActionButtons();
+    }
+  }
+
+  async function playerStand() {
+    if (state.phase !== "player" || state.isBusy) return;
+    state.isBusy = true;
+    state.playerHands[state.activeHandIndex].stood = true;
+    updateActionButtons();
+    await advanceToNextHandOrDealer();
+  }
+
+  async function playerDouble() {
+    if (state.phase !== "player" || state.isBusy) return;
+    const hand = state.playerHands[state.activeHandIndex];
+    if (hand.cards.length !== 2 || state.bankroll < hand.bet) return;
+
+    state.isBusy = true;
+    state.bankroll -= hand.bet;
+    hand.bet *= 2;
+    hand.doubled = true;
+    sound.playChip(200);
+    renderBankrollAndBet();
+    updateActionButtons();
+
+    hand.cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex} .card-slot:last-child`));
+
+    hand.stood = true;
+    const evalRes = evaluateHand(hand.cards, hand.isSplit);
+    if (evalRes.isBust) sound.playLose();
+    renderPlayerHands();
+
+    await sleep(360);
+    await advanceToNextHandOrDealer();
+  }
+
+  async function playerSplit() {
+    if (state.phase !== "player" || state.isBusy) return;
+    const hand = state.playerHands[state.activeHandIndex];
+    if (
+      hand.cards.length !== 2 ||
+      state.playerHands.length >= 4 ||
+      getCardPoint(hand.cards[0]) !== getCardPoint(hand.cards[1]) ||
+      state.bankroll < hand.bet
+    ) {
+      return;
+    }
+
+    state.isBusy = true;
+    state.bankroll -= hand.bet;
+    sound.playChip(160);
+
+    const [c1, c2] = hand.cards;
+    const handA = { cards: [c1], bet: hand.bet, isSplit: true, doubled: false, stood: false, result: null, resultLabel: "" };
+    const handB = { cards: [c2], bet: hand.bet, isSplit: true, doubled: false, stood: false, result: null, resultLabel: "" };
+
+    state.playerHands.splice(state.activeHandIndex, 1, handA, handB);
+    renderBankrollAndBet();
+    renderPlayerHands();
+    updateActionButtons();
+
+    handA.cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex} .card-slot:last-child`));
+
+    handB.cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex + 1} .card-slot:last-child`));
+
+    el.roundMessage.textContent = `已分牌！请先操作第 ${state.activeHandIndex + 1} 手牌`;
+    state.isBusy = false;
+    updateActionButtons();
+  }
+
+  async function advanceToNextHandOrDealer() {
+    const nextIdx = state.activeHandIndex + 1;
+    if (nextIdx < state.playerHands.length) {
+      state.activeHandIndex = nextIdx;
+      state.isBusy = false;
+      el.roundMessage.textContent = `请操作第 ${nextIdx + 1} 手牌`;
+      renderPlayerHands();
+      updateActionButtons();
+      return;
+    }
+
+    const allBusted = state.playerHands.every((h) => evaluateHand(h.cards, h.isSplit).isBust);
+    state.phase = "dealer";
+    renderPlayerHands();
+    updateActionButtons();
+
+    await revealDealerHoleCard();
+
+    if (!allBusted) {
+      el.roundMessage.textContent = "庄家回合：小于17点必须拿牌，17点（含软17）停牌";
+      await runDealerTurn();
+    }
+
+    await settleRound();
+  }
+
+  async function runDealerTurn() {
+    while (true) {
+      const dealerEval = evaluateHand(state.dealerCards, false);
+      if (dealerEval.total >= 17) break;
+      await sleep(420);
+      state.dealerCards.push(drawFromShoe());
+      renderDealer();
+      await animateSlot(el.dealerCards.lastElementChild);
+      updateDealerScoreUI();
+    }
+    await sleep(320);
+  }
+
+  /* ===== 结算 ===== */
+  async function settleRound() {
+    const dealerEval = evaluateHand(state.dealerCards, false);
+    let totalReturn = 0;
+    let totalWagered = 0;
+    let hasBlackjackWin = false;
+    let hasNormalWin = false;
+
+    state.playerHands.forEach((hand) => {
+      totalWagered += hand.bet;
+      const playerEval = evaluateHand(hand.cards, hand.isSplit);
+
+      if (playerEval.isBust) {
+        hand.result = "bust";
+        hand.resultLabel = "爆牌 BUST";
+      } else if (playerEval.isBlackjack && !dealerEval.isBlackjack) {
+        totalReturn += hand.bet * 2.5;
+        hand.result = "blackjack";
+        hand.resultLabel = `BLACKJACK +${formatMoney(hand.bet * 1.5)}`;
+        hasBlackjackWin = true;
+      } else if (dealerEval.isBlackjack && !playerEval.isBlackjack) {
+        hand.result = "lose";
+        hand.resultLabel = "庄家 BJ";
+      } else if (dealerEval.isBust) {
+        totalReturn += hand.bet * 2;
+        hand.result = "win";
+        hand.resultLabel = `赢 +${formatMoney(hand.bet)}`;
+        hasNormalWin = true;
+      } else if (playerEval.total > dealerEval.total) {
+        totalReturn += hand.bet * 2;
+        hand.result = "win";
+        hand.resultLabel = `赢 +${formatMoney(hand.bet)}`;
+        hasNormalWin = true;
+      } else if (playerEval.total < dealerEval.total) {
+        hand.result = "lose";
+        hand.resultLabel = "庄家胜";
+      } else {
+        totalReturn += hand.bet;
+        hand.result = "push";
+        hand.resultLabel = "平局 PUSH";
+      }
+    });
+
+    state.bankroll += totalReturn;
+    const netProfit = totalReturn - totalWagered;
+
+    if (hasBlackjackWin) sound.playBlackjack();
+    else if (hasNormalWin && netProfit > 0) sound.playWin();
+    else if (netProfit < 0) sound.playLose();
+
+    if (netProfit > 0) {
+      el.roundMessage.textContent = `本局净赢 ${formatMoney(netProfit)}！点击「再来一局」继续`;
+    } else if (netProfit === 0) {
+      el.roundMessage.textContent = "本局平局，筹码已退回";
+    } else {
+      el.roundMessage.textContent = `本局损失 ${formatMoney(Math.abs(netProfit))}，再接再厉！`;
+    }
+
+    state.phase = "roundOver";
+    state.isBusy = false;
+    syncUI(true);
+
+    if (state.bankroll <= 0) {
+      showToast("筹码已用完，可点击右上角「重置」免费补充 $1,000", 4500);
+    }
+  }
+
+  function resetToBettingPhase() {
+    if (state.isBusy) return;
+    state.phase = "betting";
+    state.betChips = [];
+    state.dealerCards = [];
+    state.dealerHoleHidden = true;
+    state.playerHands = [];
+    state.activeHandIndex = 0;
+
+    checkShoeThresholdBeforeRound();
+
+    el.roundMessage.textContent = "请点击下方筹码下注，然后点击「发牌」";
+    syncUI(true);
+  }
+
+  /* ===== 事件绑定（仅绑定一次） ===== */
+  function bindEvents() {
+    if (bound) return;
+    bound = true;
+
+    el.chipRack.addEventListener("click", (e) => {
+      const btn = e.target.closest(".casino-chip");
+      if (!btn) return;
+      addBetChip(parseInt(btn.dataset.value, 10));
+    });
+
+    el.clearBetBtn.addEventListener("click", clearBet);
+    el.rebetBtn.addEventListener("click", rebetLastRound);
+    el.dealBtn.addEventListener("click", () => run(startRound));
+    el.hitBtn.addEventListener("click", () => run(playerHit));
+    el.standBtn.addEventListener("click", () => run(playerStand));
+    el.doubleBtn.addEventListener("click", () => run(playerDouble));
+    el.splitBtn.addEventListener("click", () => run(playerSplit));
+    el.newRoundBtn.addEventListener("click", resetToBettingPhase);
+  }
+
+  function cacheEls() {
+    el = {
+      shoeProgressFill: document.getElementById("shoe-progress-fill"),
+      shoeOrigin: document.getElementById("shoe-origin"),
+      toastBanner: document.getElementById("toast-banner"),
+      dealerCards: document.getElementById("dealer-cards"),
+      dealerScore: document.getElementById("dealer-score"),
+      playerHands: document.getElementById("player-hands"),
+      roundMessage: document.getElementById("round-message"),
+      betCircle: document.getElementById("bet-circle"),
+      betChipsStack: document.getElementById("bet-chips-stack"),
+      currentBetDisplay: document.getElementById("current-bet-display"),
+      betHint: document.getElementById("bet-hint"),
+      chipRack: document.getElementById("chip-rack"),
+      bettingActions: document.getElementById("betting-actions"),
+      playActions: document.getElementById("play-actions"),
+      roundOverActions: document.getElementById("round-over-actions"),
+      clearBetBtn: document.getElementById("clear-bet-btn"),
+      rebetBtn: document.getElementById("rebet-btn"),
+      dealBtn: document.getElementById("deal-btn"),
+      hitBtn: document.getElementById("hit-btn"),
+      standBtn: document.getElementById("stand-btn"),
+      doubleBtn: document.getElementById("double-btn"),
+      splitBtn: document.getElementById("split-btn"),
+      newRoundBtn: document.getElementById("new-round-btn"),
+    };
+  }
+
+  /* ===== 对外接口 ===== */
+  function init() {
+    gen++;
+    sound = window.CasinoSound;
+    cacheEls();
+    bindEvents();
+
+    state = createState();
+    buildAndShuffleShoe(false);
+    el.roundMessage.textContent = "请点击下方筹码下注，然后点击「发牌」";
+    syncUI(true);
+  }
+
+  function destroy() {
+    gen++;
+    abortPending();
+    clearTimeout(toastTimer);
+
+    // 清空桌面动态内容
+    if (el.dealerCards) el.dealerCards.innerHTML = "";
+    if (el.playerHands) el.playerHands.innerHTML = "";
+    if (el.betChipsStack) el.betChipsStack.innerHTML = "";
+    if (el.dealerScore) {
+      el.dealerScore.textContent = "--";
+      el.dealerScore.className = "score-badge";
+    }
+    if (el.currentBetDisplay) el.currentBetDisplay.textContent = "$0";
+    if (el.betCircle) el.betCircle.classList.remove("has-bet");
+    if (el.toastBanner) el.toastBanner.classList.remove("show");
+    if (el.bettingActions) el.bettingActions.classList.remove("hidden");
+    if (el.playActions) el.playActions.classList.add("hidden");
+    if (el.roundOverActions) el.roundOverActions.classList.add("hidden");
+
+    state = createState();
+  }
+
+  function reset() {
+    destroy();
+    init();
+  }
+
+  window.BlackjackGame = { init, reset, destroy };
+})();
