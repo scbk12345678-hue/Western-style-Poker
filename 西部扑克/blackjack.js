@@ -208,7 +208,7 @@
     return slot;
   }
 
-  /** 让已渲染的牌位从牌靴位置飞入 */
+  /** 让已渲染的牌位从牌靴位置飞入（已放缓发牌节奏） */
   async function animateSlot(slot) {
     if (!slot || !el.shoeOrigin) return;
     const cardRect = slot.getBoundingClientRect();
@@ -226,7 +226,7 @@
     slot.classList.remove("dealing-init");
     slot.classList.add("dealing-animate");
 
-    await sleep(360);
+    await sleep(540);
     slot.classList.remove("dealing-animate");
   }
 
@@ -397,7 +397,7 @@
   function addBetChip(value) {
     if (state.phase !== "betting" || state.isBusy) return;
     if (state.bankroll < value) {
-      showToast("余额不足，请选择更小面值的筹码或重置余额");
+      showToast("余额不足，请选择更小面值的筹码或点击「抢劫」");
       return;
     }
     state.bankroll -= value;
@@ -509,7 +509,7 @@
     if (holeInner) {
       sound.playCardFlip();
       holeInner.classList.remove("is-flipped");
-      await sleep(580);
+      await sleep(720);
     }
     updateDealerScoreUI();
   }
@@ -531,7 +531,7 @@
     if (evalRes.isBust || evalRes.total === 21) {
       if (evalRes.isBust) sound.playLose();
       hand.stood = true;
-      await sleep(320);
+      await sleep(480);
       await advanceToNextHandOrDealer();
     } else {
       state.isBusy = false;
@@ -569,7 +569,7 @@
     if (evalRes.isBust) sound.playLose();
     renderPlayerHands();
 
-    await sleep(360);
+    await sleep(500);
     await advanceToNextHandOrDealer();
   }
 
@@ -641,13 +641,13 @@
     while (true) {
       const dealerEval = evaluateHand(state.dealerCards, false);
       if (dealerEval.total >= 17) break;
-      await sleep(420);
+      await sleep(650);
       state.dealerCards.push(drawFromShoe());
       renderDealer();
       await animateSlot(el.dealerCards.lastElementChild);
       updateDealerScoreUI();
     }
-    await sleep(320);
+    await sleep(450);
   }
 
   /* ===== 结算 ===== */
@@ -713,7 +713,7 @@
     syncUI(true);
 
     if (state.bankroll <= 0) {
-      showToast("筹码已用完，可点击右上角「重置」免费补充 $1,000", 4500);
+      showToast("筹码已用完，可点击右上角「抢劫」重新搞来 $1,000", 4500);
     }
   }
 

@@ -170,6 +170,10 @@ body {
   pointer-events: none;
   transition: opacity 0.25s ease, transform 0.25s ease;
   z-index: 100;
+  white-space: nowrap;
+  max-width: 92vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .toast-banner.show {
@@ -470,14 +474,14 @@ body {
   position: relative;
 }
 
-/* 从右上角牌靴滑向牌桌的 CSS 过渡动画 */
+/* 从右上角牌靴滑向牌桌的 CSS 过渡动画（已调慢节奏） */
 .card-slot.dealing-init {
   opacity: 0.2;
   transform: translate(var(--deal-x, 320px), var(--deal-y, -220px)) scale(0.45) rotate(14deg);
 }
 
 .card-slot.dealing-animate {
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease-out;
+  transition: transform 0.56s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.34s ease-out;
   opacity: 1;
   transform: translate(0, 0) scale(1) rotate(0deg);
 }
@@ -487,7 +491,7 @@ body {
   height: 100%;
   position: relative;
   transform-style: preserve-3d;
-  transition: transform 0.55s cubic-bezier(0.4, 0.2, 0.2, 1);
+  transition: transform 0.65s cubic-bezier(0.4, 0.2, 0.2, 1);
   border-radius: 10px;
   box-shadow: 0 6px 16px rgba(0, 0, 0, 0.48);
 }
@@ -959,7 +963,7 @@ body {
 }
 
 /* =========================================================
-   德州扑克牌桌
+   德州扑克牌桌（默认 4 人桌）
    ========================================================= */
 .holdem-table {
   position: relative;
@@ -1289,7 +1293,7 @@ body {
   border-top-color: var(--gold);
 }
 
-/* 左右座位的台词向内收，避免被牌桌圆角裁切 */
+/* 4人桌：左右座位的台词向内收，避免被牌桌圆角裁切 */
 .seat-pos-1 .speech-bubble {
   left: 0;
   transform: translate(0, 6px);
@@ -1318,7 +1322,7 @@ body {
   right: 32px;
 }
 
-/* 顶部座位的台词朝下 */
+/* 4人桌：顶部座位的台词朝下 */
 .seat-pos-2 .speech-bubble {
   top: calc(100% - 4px);
   bottom: auto;
@@ -1334,6 +1338,196 @@ body {
   bottom: 100%;
   border-top-color: transparent;
   border-bottom-color: var(--gold);
+}
+
+/* =========================================================
+   德州扑克 6 人桌专属座位分布（1 玩家 + 5 AI）
+   ========================================================= */
+.holdem-table.table-6 {
+  min-height: 640px;
+}
+
+.holdem-table.table-6 .holdem-deck {
+  top: 18px;
+  right: 268px;
+  transform: scale(0.84);
+}
+
+.holdem-table.table-6 .seats-layer .seat {
+  width: 156px;
+  padding: 6px 8px 7px;
+  gap: 4px;
+}
+
+.holdem-table.table-6 .seats-layer .seat-avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  font-size: 1.05rem;
+}
+
+.holdem-table.table-6 .seats-layer .seat-name {
+  font-size: 0.72rem;
+  max-width: 96px;
+}
+
+.holdem-table.table-6 .seats-layer .seat-chips {
+  font-size: 0.72rem;
+}
+
+.holdem-table.table-6 .seats-layer .seat-cards {
+  min-height: 64px;
+  gap: 4px;
+}
+
+.holdem-table.table-6 .seats-layer .card-slot {
+  width: 44px;
+  height: 64px;
+}
+
+.holdem-table.table-6 .seats-layer .card-rank {
+  font-size: 0.68rem;
+}
+
+.holdem-table.table-6 .seats-layer .card-suit-small {
+  font-size: 0.56rem;
+}
+
+.holdem-table.table-6 .seats-layer .card-center-suit {
+  font-size: 1.08rem;
+}
+
+/* 6人桌 5 名 AI 环绕坐标（顺时针：左下 -> 左上 -> 正上 -> 右上 -> 右下） */
+.holdem-table.table-6 .seat-pos-1 {
+  top: 47%;
+  left: 1.8%;
+  right: auto;
+  transform: none;
+}
+
+.holdem-table.table-6 .seat-pos-2 {
+  top: 10.5%;
+  left: 11.5%;
+  right: auto;
+  transform: none;
+}
+
+.holdem-table.table-6 .seat-pos-3 {
+  top: 4%;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+}
+
+.holdem-table.table-6 .seat-pos-4 {
+  top: 10.5%;
+  right: 11.5%;
+  left: auto;
+  transform: none;
+}
+
+.holdem-table.table-6 .seat-pos-5 {
+  top: 47%;
+  right: 1.8%;
+  left: auto;
+  transform: none;
+}
+
+/* 6人桌台词气泡防裁切方向覆盖 */
+.holdem-table.table-6 .seat-pos-1 .speech-bubble {
+  top: auto;
+  bottom: calc(100% - 4px);
+  left: 0;
+  right: auto;
+  transform: translate(0, 6px);
+}
+.holdem-table.table-6 .seat-pos-1 .speech-bubble.show {
+  transform: translate(0, 0);
+}
+.holdem-table.table-6 .seat-pos-1 .speech-bubble::after {
+  top: 100%;
+  bottom: auto;
+  left: 28px;
+  right: auto;
+  border-top-color: var(--gold);
+  border-bottom-color: transparent;
+}
+
+.holdem-table.table-6 .seat-pos-2 .speech-bubble {
+  top: calc(100% - 4px);
+  bottom: auto;
+  left: 0;
+  right: auto;
+  transform: translate(0, -6px);
+}
+.holdem-table.table-6 .seat-pos-2 .speech-bubble.show {
+  transform: translate(0, 0);
+}
+.holdem-table.table-6 .seat-pos-2 .speech-bubble::after {
+  top: auto;
+  bottom: 100%;
+  left: 28px;
+  right: auto;
+  border-top-color: transparent;
+  border-bottom-color: var(--gold);
+}
+
+.holdem-table.table-6 .seat-pos-3 .speech-bubble {
+  top: calc(100% - 4px);
+  bottom: auto;
+  left: 50%;
+  right: auto;
+  transform: translate(-50%, -6px);
+}
+.holdem-table.table-6 .seat-pos-3 .speech-bubble.show {
+  transform: translate(-50%, 0);
+}
+.holdem-table.table-6 .seat-pos-3 .speech-bubble::after {
+  top: auto;
+  bottom: 100%;
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  border-top-color: transparent;
+  border-bottom-color: var(--gold);
+}
+
+.holdem-table.table-6 .seat-pos-4 .speech-bubble {
+  top: calc(100% - 4px);
+  bottom: auto;
+  left: auto;
+  right: 0;
+  transform: translate(0, -6px);
+}
+.holdem-table.table-6 .seat-pos-4 .speech-bubble.show {
+  transform: translate(0, 0);
+}
+.holdem-table.table-6 .seat-pos-4 .speech-bubble::after {
+  top: auto;
+  bottom: 100%;
+  left: auto;
+  right: 28px;
+  border-top-color: transparent;
+  border-bottom-color: var(--gold);
+}
+
+.holdem-table.table-6 .seat-pos-5 .speech-bubble {
+  top: auto;
+  bottom: calc(100% - 4px);
+  left: auto;
+  right: 0;
+  transform: translate(0, 6px);
+}
+.holdem-table.table-6 .seat-pos-5 .speech-bubble.show {
+  transform: translate(0, 0);
+}
+.holdem-table.table-6 .seat-pos-5 .speech-bubble::after {
+  top: 100%;
+  bottom: auto;
+  left: auto;
+  right: 28px;
+  border-top-color: var(--gold);
+  border-bottom-color: transparent;
 }
 
 /* 玩家座位 */
@@ -1438,7 +1632,7 @@ body {
 }
 
 .card-slot.card-enter {
-  animation: cardEnter 0.26s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: cardEnter 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* =========================================================
@@ -1747,7 +1941,6 @@ body {
   /* ---------- 1. 锁死单屏容器 ---------- */
   html,
   body {
-    /* iOS PWA 全屏：100vh 让画布铺到屏幕最底端，-webkit-fill-available 兜底旧版 iOS */
     height: 100vh;
     min-height: -webkit-fill-available;
     max-height: 100dvh;
@@ -1762,10 +1955,8 @@ body {
     max-height: 100dvh;
     overflow: hidden;
     gap: 6px;
-    /* 顶部让开灵动岛并留出 10px 呼吸感 */
     padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
     padding-right: max(10px, env(safe-area-inset-right, 0px));
-    /* 底部不留白：交给 .controls-bar 自己承担安全区，让面板底色铺到屏幕最底边 */
     padding-bottom: 0;
     padding-left: max(10px, env(safe-area-inset-left, 0px));
   }
@@ -1855,7 +2046,7 @@ body {
 
   .toast-banner {
     top: 78px;
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     padding: 7px 14px;
   }
 
@@ -1884,7 +2075,6 @@ body {
     border-radius: 11px 11px 54px 54px;
   }
 
-  /* 牌靴与绒布铭文在窄屏下会与牌面抢位置，信息已在顶栏 */
   .shoe-container,
   .felt-inscription {
     display: none;
@@ -1941,7 +2131,6 @@ body {
     text-align: center;
   }
 
-  /* 下注圆圈缩小，避免撑破容器 */
   .betting-zone {
     gap: 2px;
     padding-bottom: 2px;
@@ -1962,7 +2151,6 @@ body {
     letter-spacing: 0.6px;
   }
 
-  /* 圈内筹码缩小，避免溢出虚线框 */
   .bet-chips-stack {
     min-height: 24px;
     gap: 3px;
@@ -2039,18 +2227,14 @@ body {
     flex: 0 0 auto;
     flex-wrap: nowrap;
     gap: 8px;
-    /* 底部内边距吃下 Home 指示条安全区，面板底色一直铺到屏幕最底边 */
     padding: 8px 10px max(14px, env(safe-area-inset-bottom, 0px));
-    /* 负外边距抵掉 .casino-app 的左右内边距，让面板左右也满幅 */
     margin-right: calc(-1 * max(10px, env(safe-area-inset-right, 0px)));
     margin-left: calc(-1 * max(10px, env(safe-area-inset-left, 0px)));
     border-radius: 16px 16px 0 0;
     border-bottom: none;
-    /* 贴底后不需要向下投影，改为向上的柔和阴影分隔牌桌 */
     box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.5);
   }
 
-  /* 上：筹码一行居中；下：按钮一行等宽铺满 */
   .game-controls {
     flex-direction: column;
     align-items: stretch;
@@ -2105,7 +2289,6 @@ body {
     text-align: center;
   }
 
-  /* 德州：HUD 与操作按钮各占一行，按钮强制单行 */
   .holdem-controls {
     flex-direction: column;
     align-items: stretch;

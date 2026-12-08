@@ -56,8 +56,8 @@
           <span id="sound-text">音效开</span>
         </button>
 
-        <button class="icon-btn secondary" id="reset-bankroll-btn" type="button" title="重置当前游戏">
-          ↺ 重置
+        <button class="icon-btn secondary" id="reset-bankroll-btn" type="button" title="抢劫一票重新上桌">
+          🔫 抢劫
         </button>
       </div>
     </header>
@@ -210,6 +210,7 @@
           <button class="action-btn primary" id="hd-call" type="button">过牌 CHECK</button>
           <button class="action-btn accent" id="hd-raise" type="button">加注 RAISE</button>
           <button class="action-btn purple" id="hd-allin" type="button">全下 ALL-IN</button>
+          <button class="action-btn secondary" id="hd-seats" type="button">4人桌 / 6人桌</button>
           <button class="action-btn primary gold" id="hd-next" type="button">开始牌局 DEAL</button>
         </div>
 
@@ -246,7 +247,7 @@
       const GAMES = { blackjack: window.BlackjackGame, holdem: window.HoldemGame };
       const BRAND = {
         blackjack: { suit: "♠", title: "BLACKJACK", sub: "6 DECKS · PAYS 3:2 · STANDS ALL 17" },
-        holdem: { suit: "♦", title: "TEXAS HOLD'EM", sub: "NO LIMIT · BLINDS $10 / $20 · 4-HANDED" },
+        holdem: { suit: "♦", title: "TEXAS HOLD'EM", sub: "" },
       };
 
       let current = null;
@@ -310,6 +311,7 @@
         el.suit.textContent = BRAND[mode].suit;
         el.title.textContent = BRAND[mode].title;
         el.sub.textContent = BRAND[mode].sub;
+        el.sub.style.display = BRAND[mode].sub ? "" : "none";
 
         // 进入目标游戏：全新一局
         GAMES[mode].init();
@@ -331,7 +333,9 @@
         if (!current) return;
         GAMES[current].reset();
         window.CasinoShell.toast(
-          current === "blackjack" ? "21点已重置：筹码 $1,000 · 重新洗牌" : "德州扑克已重置：筹码 $1,000 · 新的一局"
+          current === "blackjack"
+            ? "亚瑟拔枪抢了一票：筹码 $1,000 · 重新洗牌"
+            : "亚瑟拔枪抢了一票：筹码 $1,000 · 新牌局开张"
         );
       });
 

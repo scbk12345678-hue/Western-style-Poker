@@ -140,6 +140,32 @@ class SoundEngine {
     thud.stop(now + 0.15);
   }
 
+  /** 兼容德州扑克模块的发牌音效调用 */
+  playCardDeal() {
+    this.playCardSlide();
+  }
+
+  /** 按钮点击 / 过牌 / 弃牌轻响 */
+  playClick() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.045);
+
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.055);
+  }
+
   /** 暗牌 3D 翻转声 */
   playCardFlip() {
     const ctx = this.ensureContext();

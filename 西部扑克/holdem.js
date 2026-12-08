@@ -1,292 +1,1045 @@
-/**
- * 德州扑克 Texas Hold'em 模块
- * 对外接口：window.HoldemGame = { init(), reset(), destroy() }
- *
- * 玩法：玩家 + 3 名西部风格 AI，单挑桌 4 人，盲注 $10 / $20，无上限注
- * 规则：庄家位轮转、翻牌前 → 翻牌 → 转牌 → 河牌 → 摊牌，7 选 5 最大牌型
- * All-in：采用「有效筹码封顶主池」规则，超额部分在摊牌时退还，避免边池 Bug
- */
-(() => {
+/* =========================================================
+   Texas Hold'em (No-Limit, 4-Handed / 6-Handed)
+   纯前端德州扑克引擎 · 逐张飞牌动画 + 完整 7 选 5 牌型评估 + 边池分配 + 风格化 AI + 淘汰换人
+   ========================================================= */
+(function () {
   "use strict";
 
+  const SUITS = [
+    { symbol: "♠", color: "black" },
+    { symbol: "♥", color: "red" },
+    { symbol: "♦", color: "red" },
+    { symbol: "♣", color: "black" },
+  ];
+
+  const RANKS = [
+    { label: "2", value: 2 },
+    { label: "3", value: 3 },
+    { label: "4", value: 4 },
+    { label: "5", value: 5 },
+    { label: "6", value: 6 },
+    { label: "7", value: 7 },
+    { label: "8", value: 8 },
+    { label: "9", value: 9 },
+    { label: "10", value: 10 },
+    { label: "J", value: 11 },
+    { label: "Q", value: 12 },
+    { label: "K", value: 13 },
+    { label: "A", value: 14 },
+  ];
+
+  const HAND_CATEGORIES = [
+    "高牌",
+    "一对",
+    "两对",
+    "三条",
+    "顺子",
+    "同花",
+    "葫芦",
+    "四条",
+    "同花顺",
+    "皇家同花顺",
+  ];
+
+  const START_CHIPS = 1000;
   const SB = 10;
   const BB = 20;
-  const START_CHIPS = 1000;
-
-  const SUITS = [
-    { s: "♠", color: "black" },
-    { s: "♥", color: "red" },
-    { s: "♦", color: "red" },
-    { s: "♣", color: "black" },
-  ];
-  const RANKS = ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"];
-  const RANK_ORDER = { 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8, 9: 9, 10: 10, J: 11, Q: 12, K: 13, A: 14 };
-  const CAT_BASE = [0.14, 0.36, 0.56, 0.72, 0.84, 0.9, 0.95, 0.98, 0.995, 1];
-
-  const AI_PROFILES = [
-    {
-      name: "谨慎的牧场主",
-      avatar: "🤠",
-      tag: "RANCHER",
-      tight: 0.66,
-      aggr: 0.3,
-      bluff: 0.04,
-      lines: {
-        fold: ["这手牌不值得我押上牛群。", "稳着点，牛仔，我不跟。", "我数过草料，也数过牌，算了。"],
-        check: ["先看看你们的脸色。", "我不急，马还拴着呢。", "过牌，让子弹飞一会儿。"],
-        call: ["跟一手，就当买草料。", "这个价，我还付得起。", "行吧，陪你走一段。"],
-        raise: ["我的牧场不卖，但这池子我要了。", "加注。我从不拿牲口开玩笑。", "别逼我把地契押上。"],
-        allin: ["全下。今年收成不错。", "我把整个牧场都推上桌了。"],
-        win: ["老天赏饭，收工。", "回去给马添点料。"],
-        lose: ["唉，又得卖两头牛了。", "输赢都是命，收摊。"],
-      },
-    },
-    {
-      name: "爱偷鸡的赏金猎人",
-      avatar: "🎯",
-      tag: "BOUNTY",
-      tight: 0.34,
-      aggr: 0.76,
-      bluff: 0.32,
-      lines: {
-        fold: ["这单不接了，撤。", "哼，赏金不够，我走。", "留得青山在，下次爆你的头。"],
-        check: ["慢慢来，枪还没上膛。", "过牌，看看谁先眨眼。", "别急，好戏在后头。"],
-        call: ["跟。我闻到了血的味道。", "这点钱，买不了我的命。", "跟一手，顺便看看你的底。"],
-        raise: ["加注。你手在抖，伙计。", "我啥都没有，你敢跟吗？", "这池子归我了，别抢。"],
-        allin: ["全下。要么你埋我，要么我埋你。", "掏枪吧，牛仔。"],
-        win: ["赏金到手，人头归我。", "早说了，别跟我玩牌。"],
-        lose: ["算你狠，这单我认栽。", "下次见面，我不打牌了。"],
-      },
-    },
-    {
-      name: "头铁的酒鬼",
-      avatar: "🥃",
-      tag: "DRUNK",
-      tight: 0.14,
-      aggr: 0.48,
-      bluff: 0.18,
-      lines: {
-        fold: ["嗝……这手真不行。", "不跟了，酒没了。", "算了算了，留着钱买酒。"],
-        check: ["过。先干一杯。", "嘿嘿，我不看牌也过。", "让让你们，我喝酒。"],
-        call: ["跟！钱是赚出来的！", "这点钱还不够我一瓶威士忌。", "跟跟跟，别磨叽。"],
-        raise: ["加注！我头铁我怕谁！", "再来一杯，再加一注！", "谁先怂谁是孙子！"],
-        allin: ["全下！反正明天还能挣！", "我全部家当，外加这瓶酒！"],
-        win: ["哈哈哈！酒钱有了！", "看到没，喝醉了才看得清牌。"],
-        lose: ["嗝……我的酒钱……", "没事，反正我也不记得了。"],
-      },
-    },
-  ];
-
   const ABORT = { name: "AbortError" };
 
-  let el = {};
-  let state = null;
-  let gen = 0;
-  const timers = new Map();
-  let bound = false;
-  let sound = null;
-  let uid = 0;
+  /* 8 名西部风格角色池（支持 4人桌抽3名 / 6人桌抽5名 / 淘汰轮换） */
+  const AI_PROFILES = [
+    {
+      name: "独眼杰克",
+      avatar: "🤠",
+      tag: "LOOSE",
+      tight: 0.36,
+      aggr: 0.72,
+      bluff: 0.28,
+      lines: {
+        fold: ["这手牌连马厩里的老鼠都嫌臭，我撤。", "算你走运，这把老子不陪你疯。", "牌太烂，留着子弹下一局再打。"],
+        check: ["先看看荷官怎么发，不急。", "过牌，子弹先上膛。", "让你先表演，我盯着呢。"],
+        call: ["这点筹码也想吓住独眼龙？跟了！", "有意思，我倒要看看你底牌是什么。", "跟注！别以为就你有胆子。"],
+        raise: ["加注！胆小鬼现在就该滚下牌桌！", "把筹码推出来，这才叫西部扑克！", "味道对了，再往上加一码！"],
+        allin: ["全下！要么带走金子，要么留下靴子！", "老子全压了，敢不敢接这一枪？"],
+        win: ["哈哈哈！金子归我，威士忌记我账上！", "独眼龙看人从来没走眼过！"],
+      },
+    },
+    {
+      name: "神枪手艾琳",
+      avatar: "🎯",
+      tag: "TIGHT",
+      tight: 0.66,
+      aggr: 0.56,
+      bluff: 0.12,
+      lines: {
+        fold: ["赔率不对，没必要浪费子弹。", "不值得冒险，这局我退出。", "等真正的好牌出现再扣扳机。"],
+        check: ["过牌，观察一下局势。", "先按兵不动。", "过牌，看看下一张公共牌。"],
+        call: ["在我的射程之内，跟注。", "数字合理，我跟进。", "有胜算，跟注。"],
+        raise: ["瞄准好了——加注。", "这手牌值得我扣动扳机，加注。", "提高价码，筛选一下对手。"],
+        allin: ["一击毙命，全下。", "所有筹码推上，接招吧。"],
+        win: ["精准命中，谢谢款待。", "耐心永远是牌桌上最好的武器。"],
+      },
+    },
+    {
+      name: "醉汉比利",
+      avatar: "🥃",
+      tag: "CALLING",
+      tight: 0.28,
+      aggr: 0.32,
+      bluff: 0.16,
+      lines: {
+        fold: ["嗝……这牌看得我头晕，算了不玩了。", "酒杯见底了，这手牌也到头了……"],
+        check: ["嗝，过牌过牌，再来一口波本。", "我看看……嗯，过牌！"],
+        call: ["嘿嘿，我就喜欢看翻牌，跟了！", "说不定下一张就是我的幸运星，跟！", "反正也不贵，陪你们玩玩，跟注！"],
+        raise: ["嗝！今天手气发热，加一点！", "给酒保再来一轮，我也加个注！"],
+        allin: ["管他呢！全部推进去，喝完再说！", "醉拳出击，老子全下了！"],
+        win: ["嗝哈哈！喝醉了反而看得更清！", "这把赢的钱全买威士忌！"],
+      },
+    },
+    {
+      name: "魔术师老K",
+      avatar: "🎭",
+      tag: "TRICKY",
+      tight: 0.52,
+      aggr: 0.78,
+      bluff: 0.34,
+      lines: {
+        fold: ["戏法还没准备好，这幕先跳过。", "聪明的魔术师懂得何时谢幕。"],
+        check: ["猜猜我手里藏着哪张牌？过牌。", "迷雾重重，先过牌。"],
+        call: ["你的表情出卖了你，我跟注。", "让我看看你的底牌藏着什么把戏。"],
+        raise: ["注意看我的手指——加注！", "真真假假，你敢猜我是不是在偷鸡吗？", "加注，舞台现在归我掌控。"],
+        allin: ["压轴大戏——全下！敢不敢揭开底牌？", "所有筹码押上，见证奇迹吧！"],
+        win: ["谢谢掌声，魔术从不失手。", "你以为看穿了？其实正中圈套。"],
+      },
+    },
+    {
+      name: "淘金客汉克",
+      avatar: "⛏️",
+      tag: "ROCK",
+      tight: 0.72,
+      aggr: 0.42,
+      bluff: 0.08,
+      lines: {
+        fold: ["全是沙子，淘不到金子，丢了。", "老汉克不干亏本买卖，弃牌。"],
+        check: ["先蹲在矿坑边看看风向，过牌。", "不急，慢慢挖。"],
+        call: ["有点金砂的影子，跟注看看。", "还算扎实，我跟。"],
+        raise: ["挖到硬货了！加注！", "这可是纯金成色，加码！"],
+        allin: ["狗头金到手！老汉克全压了！", "把整座矿山的家当都推上去！"],
+        win: ["嘿嘿，装进麻袋带回家！", "稳扎稳打才能笑到最后。"],
+      },
+    },
+    {
+      name: "警长怀亚特",
+      avatar: "⭐",
+      tag: "BALANCED",
+      tight: 0.56,
+      aggr: 0.62,
+      bluff: 0.2,
+      lines: {
+        fold: ["警徽告诉我这局该收手了。", "明智的撤退也是秩序的一部分。"],
+        check: ["保持警惕，过牌。", "先听听各位怎么说。"],
+        call: ["我奉陪到底，跟注。", "想从警长眼皮底下溜走？跟了。"],
+        raise: ["这里我说了算，加注！", "规矩由我来定，提高赌注。"],
+        allin: ["以法律之名——全下！", "决斗时刻到了，所有筹码推上！"],
+        win: ["正义与筹码都站在我这边。", "镇上的秩序又恢复了。"],
+      },
+    },
+    {
+      name: "神父摩西",
+      avatar: "⛪",
+      tag: "PREACHER",
+      tight: 0.64,
+      aggr: 0.36,
+      bluff: 0.09,
+      lines: {
+        fold: ["主说贪婪是罪，这手牌我放下。", "阿门，尘归尘，烂牌归弃牌堆。", "命运另有安排，这局我不争。"],
+        check: ["静候天意，过牌。", "愿圣光指引下一张牌，过牌。", "保持谦卑，先看诸位施主出招。"],
+        call: ["宽恕你的试探，我跟注。", "经书上说要有耐心，跟了。", "这点代价尚可承受，跟注。"],
+        raise: ["天意站在我这边——加注！", "迷途的羔羊，该为你的鲁莽忏悔了，加注。", "钟声敲响，提高注码。"],
+        allin: ["将一切交托于天命——全下！", "这是最后的审判，所有筹码奉上！"],
+        win: ["感谢主的恩典，这些金币将用于修缮教堂。", "善恶终有报，阿门。"],
+      },
+    },
+    {
+      name: "红皇后凯特",
+      avatar: "💃",
+      tag: "MADAM",
+      tight: 0.44,
+      aggr: 0.74,
+      bluff: 0.26,
+      lines: {
+        fold: ["哎呀，这牌可配不上我的红丝绒裙，丢了。", "本姑娘今天没兴致陪你磨蹭，弃牌。", "算便宜你们了，这局我歇会儿。"],
+        check: ["女士优先，不过我先看看戏，过牌。", "别急嘛，好戏还在后头，过牌。", "让我摇摇扇子，看你们怎么演。"],
+        call: ["想从我沙龙里赢钱？没那么容易，跟了！", "这点小钱姐姐还付得起，跟注。", "有胆识，陪你玩玩又何妨？"],
+        raise: ["加注！不够阔气的男人可坐不住这张桌。", "把金币再堆高一点，这才够刺激嘛！", "猜猜姐姐手里是玫瑰还是毒刺？加注！"],
+        allin: ["全下！要么赢走姐姐的心，要么把钱留下！", "玩就玩个大的，老娘全压了！"],
+        win: ["多谢各位绅士慷慨解囊~", "在这间酒馆里，赢家永远是我。"],
+      },
+    },
+  ];
 
-  /* ===== 异步与定时器管理 ===== */
+  const el = {
+    table: document.getElementById("holdem-table"),
+    deck: document.getElementById("holdem-deck"),
+    seatsLayer: document.getElementById("seats-layer"),
+    boardCards: document.getElementById("board-cards"),
+    potValue: document.getElementById("pot-value"),
+    message: document.getElementById("holdem-message"),
+    playerSeat: document.getElementById("player-seat"),
+    hudHand: document.getElementById("hud-hand"),
+    hudPot: document.getElementById("hud-pot"),
+    hudCall: document.getElementById("hud-call"),
+    hudHint: document.getElementById("hd-hint"),
+    foldBtn: document.getElementById("hd-fold"),
+    callBtn: document.getElementById("hd-call"),
+    raiseBtn: document.getElementById("hd-raise"),
+    allinBtn: document.getElementById("hd-allin"),
+    seatsBtn: document.getElementById("hd-seats"),
+    nextBtn: document.getElementById("hd-next"),
+    raisePanel: document.getElementById("raise-panel"),
+    raiseValue: document.getElementById("raise-value"),
+    raiseSlider: document.getElementById("raise-slider"),
+    raiseQuick: document.getElementById("raise-quick"),
+    raiseCancel: document.getElementById("raise-cancel"),
+    raiseConfirm: document.getElementById("raise-confirm"),
+  };
+
+  function sound() {
+    return window.CasinoSound;
+  }
+
+  function formatMoney(n) {
+    return "$" + Math.max(0, Math.round(n)).toLocaleString("en-US");
+  }
+
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  function pick(arr) {
+    return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  function createDeck() {
+    const deck = [];
+    for (const s of SUITS) {
+      for (const r of RANKS) {
+        deck.push({ suit: s.symbol, color: s.color, label: r.label, value: r.value });
+      }
+    }
+    return shuffle(deck);
+  }
+
+  function buildPlayers(seatCount = 4) {
+    const aiCount = Math.max(1, seatCount - 1);
+    const chosen = shuffle([...AI_PROFILES]).slice(0, aiCount);
+    const players = [
+      {
+        id: 0,
+        name: "亚瑟 · 摩根 (你)",
+        avatar: "🤠",
+        isHuman: true,
+        chips: START_CHIPS,
+        cards: [],
+        bet: 0,
+        totalBet: 0,
+        folded: false,
+        allIn: false,
+        acted: false,
+        actionText: "",
+        handName: "",
+        winner: false,
+        bubble: "",
+        bubbleTimer: null,
+      },
+    ];
+    chosen.forEach((p, idx) => {
+      players.push({
+        id: idx + 1,
+        name: p.name,
+        avatar: p.avatar,
+        isHuman: false,
+        profile: p,
+        chips: START_CHIPS,
+        cards: [],
+        bet: 0,
+        totalBet: 0,
+        folded: false,
+        allIn: false,
+        acted: false,
+        actionText: "",
+        handName: "",
+        winner: false,
+        bubble: "",
+        bubbleTimer: null,
+      });
+    });
+    return players;
+  }
+
+  function isMobilePortrait() {
+    return window.innerWidth <= 768 && window.innerHeight > window.innerWidth;
+  }
+
+  /* =========================================================
+     完整 5 张 & 7 选 5 德州扑克牌型评估器
+     ========================================================= */
+  function evaluate5(cards) {
+    const values = cards.map((c) => c.value).sort((a, b) => b - a);
+    const isFlush = cards.every((c) => c.suit === cards[0].suit);
+
+    const freq = new Map();
+    for (const v of values) freq.set(v, (freq.get(v) || 0) + 1);
+    const groups = [...freq.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+
+    let isStraight = false;
+    let straightHigh = 0;
+    if (groups.length === 5) {
+      if (values[0] - values[4] === 4) {
+        isStraight = true;
+        straightHigh = values[0];
+      } else if (
+        values[0] === 14 &&
+        values[1] === 5 &&
+        values[2] === 4 &&
+        values[3] === 3 &&
+        values[4] === 2
+      ) {
+        isStraight = true;
+        straightHigh = 5;
+      }
+    }
+
+    let category = 0;
+    let tiebreakers = [];
+
+    if (isStraight && isFlush) {
+      category = straightHigh === 14 ? 9 : 8;
+      tiebreakers = [straightHigh];
+    } else if (groups[0][1] === 4) {
+      category = 7;
+      tiebreakers = [groups[0][0], groups[1][0]];
+    } else if (groups[0][1] === 3 && groups[1][1] === 2) {
+      category = 6;
+      tiebreakers = [groups[0][0], groups[1][0]];
+    } else if (isFlush) {
+      category = 5;
+      tiebreakers = values;
+    } else if (isStraight) {
+      category = 4;
+      tiebreakers = [straightHigh];
+    } else if (groups[0][1] === 3) {
+      category = 3;
+      tiebreakers = [groups[0][0], groups[1][0], groups[2][0]];
+    } else if (groups[0][1] === 2 && groups[1][1] === 2) {
+      category = 2;
+      tiebreakers = [groups[0][0], groups[1][0], groups[2][0]];
+    } else if (groups[0][1] === 2) {
+      category = 1;
+      tiebreakers = [groups[0][0], groups[1][0], groups[2][0], groups[3][0]];
+    } else {
+      category = 0;
+      tiebreakers = values;
+    }
+
+    let score = category * 1e10;
+    for (let i = 0; i < tiebreakers.length; i++) {
+      score += tiebreakers[i] * Math.pow(15, 4 - i);
+    }
+
+    return {
+      category,
+      name: HAND_CATEGORIES[category],
+      score,
+    };
+  }
+
+  function evaluateBest(cards) {
+    if (cards.length < 5) return null;
+    if (cards.length === 5) return evaluate5(cards);
+    let best = null;
+    const n = cards.length;
+    for (let a = 0; a < n - 4; a++) {
+      for (let b = a + 1; b < n - 3; b++) {
+        for (let c = b + 1; c < n - 2; c++) {
+          for (let d = c + 1; d < n - 1; d++) {
+            for (let e = d + 1; e < n; e++) {
+              const ev = evaluate5([cards[a], cards[b], cards[c], cards[d], cards[e]]);
+              if (!best || ev.score > best.score) best = ev;
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /* 翻牌前起手牌强度评估 (0 ~ 1) */
+  function preflopStrength(cards) {
+    if (cards.length < 2) return 0.3;
+    const [c1, c2] = cards;
+    const hi = Math.max(c1.value, c2.value);
+    const lo = Math.min(c1.value, c2.value);
+    const pair = hi === lo;
+    const suited = c1.suit === c2.suit;
+    const gap = hi - lo;
+
+    if (pair) {
+      return Math.min(0.99, 0.52 + (hi - 2) * 0.038);
+    }
+    let s = (hi + lo) / 28;
+    if (hi === 14) s += 0.14;
+    else if (hi === 13) s += 0.08;
+    else if (hi === 12) s += 0.05;
+    if (suited) s += 0.06;
+    if (gap === 1) s += 0.05;
+    else if (gap === 2) s += 0.025;
+    else if (gap >= 5) s -= 0.06;
+    return Math.max(0.08, Math.min(0.92, s));
+  }
+
+  /* =========================================================
+     异步定时器与飞牌动画控制（支持重置/切换模式安全中断）
+     ========================================================= */
+  let state = null;
+  const pendingTimers = new Map();
+  let initialized = false;
+
   function sleep(ms) {
     return new Promise((resolve, reject) => {
       const id = setTimeout(() => {
-        timers.delete(id);
+        pendingTimers.delete(id);
         resolve();
       }, ms);
-      timers.set(id, reject);
+      pendingTimers.set(id, reject);
     });
   }
 
-  function abortPending() {
-    timers.forEach((reject, id) => {
+  function addTimer(fn, ms) {
+    const id = setTimeout(() => {
+      pendingTimers.delete(id);
+      fn();
+    }, ms);
+    pendingTimers.set(id, null);
+    return id;
+  }
+
+  function clearTimers() {
+    pendingTimers.forEach((reject, id) => {
       clearTimeout(id);
-      reject(ABORT);
+      if (typeof reject === "function") reject(ABORT);
     });
-    timers.clear();
+    pendingTimers.clear();
   }
 
-  function run(task) {
+  function runAsync(task) {
     task().catch((err) => {
       if (err !== ABORT) console.error("[Holdem]", err);
     });
   }
 
-  /* ===== 工具 ===== */
-  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
-  const fmt = (n) => `$${Math.round(n).toLocaleString("en-US")}`;
-  const rand = (arr) => arr[Math.floor(Math.random() * arr.length)];
-
-  function rankName(v) {
-    if (v === 14) return "A";
-    if (v === 13) return "K";
-    if (v === 12) return "Q";
-    if (v === 11) return "J";
-    return String(v);
-  }
-
-  /* ===== 牌型判定（7 选 5） ===== */
-  function evaluate5(cards) {
-    const vals = cards.map((c) => RANK_ORDER[c.rank]).sort((a, b) => b - a);
-    const suits = cards.map((c) => c.suit);
-    const flush = suits.every((s) => s === suits[0]);
-
-    const uniq = [...new Set(vals)];
-    let straightHigh = 0;
-    if (uniq.length === 5) {
-      if (uniq[0] - uniq[4] === 4) straightHigh = uniq[0];
-      else if (uniq[0] === 14 && uniq[1] === 5 && uniq[4] === 2) straightHigh = 5; // A-2-3-4-5 轮子顺
+  /** 让单张牌从中央牌堆 #holdem-deck 飞入目标位置并播放音效 */
+  async function animateDealSlot(slot, stepDelay = 450) {
+    sound() && sound().playCardSlide();
+    if (!slot || !el.deck) {
+      await sleep(stepDelay);
+      return;
     }
 
-    const counts = {};
-    vals.forEach((v) => (counts[v] = (counts[v] || 0) + 1));
-    const groups = Object.entries(counts)
-      .map(([v, c]) => ({ v: Number(v), c }))
-      .sort((a, b) => b.c - a.c || b.v - a.v);
+    const cardRect = slot.getBoundingClientRect();
+    const deckRect = el.deck.getBoundingClientRect();
+    if (cardRect.width > 0 && deckRect.width > 0) {
+      const dx = deckRect.left + deckRect.width / 2 - (cardRect.left + cardRect.width / 2);
+      const dy = deckRect.top + deckRect.height / 2 - (cardRect.top + cardRect.height / 2);
 
-    if (flush && straightHigh === 14) return { cat: 9, score: [9, 14], name: "皇家同花顺" };
-    if (flush && straightHigh) return { cat: 8, score: [8, straightHigh], name: "同花顺" };
-    if (groups[0].c === 4) return { cat: 7, score: [7, groups[0].v, groups[1].v], name: "四条" };
-    if (groups[0].c === 3 && groups[1].c === 2) return { cat: 6, score: [6, groups[0].v, groups[1].v], name: "葫芦" };
-    if (flush) return { cat: 5, score: [5, ...vals], name: "同花" };
-    if (straightHigh) return { cat: 4, score: [4, straightHigh], name: "顺子" };
-    if (groups[0].c === 3) return { cat: 3, score: [3, groups[0].v, groups[1].v, groups[2].v], name: "三条" };
-    if (groups[0].c === 2 && groups[1].c === 2)
-      return { cat: 2, score: [2, groups[0].v, groups[1].v, groups[2].v], name: "两对" };
-    if (groups[0].c === 2) return { cat: 1, score: [1, groups[0].v, groups[1].v, groups[2].v, groups[3].v], name: "一对" };
-    return { cat: 0, score: [0, ...vals], name: "高牌" };
-  }
+      slot.style.setProperty("--deal-x", `${dx}px`);
+      slot.style.setProperty("--deal-y", `${dy}px`);
+      slot.classList.remove("card-enter");
+      slot.classList.add("dealing-init");
 
-  function compareScore(a, b) {
-    const len = Math.max(a.length, b.length);
-    for (let i = 0; i < len; i++) {
-      const x = a[i] || 0;
-      const y = b[i] || 0;
-      if (x !== y) return x > y ? 1 : -1;
+      void slot.offsetWidth;
+
+      slot.classList.remove("dealing-init");
+      slot.classList.add("dealing-animate");
     }
-    return 0;
+
+    await sleep(stepDelay);
+    if (slot) slot.classList.remove("dealing-animate");
   }
 
-  function combos5(cards) {
-    const out = [];
-    const n = cards.length;
-    for (let a = 0; a < n - 4; a++)
-      for (let b = a + 1; b < n - 3; b++)
-        for (let c = b + 1; c < n - 2; c++)
-          for (let d = c + 1; d < n - 1; d++)
-            for (let e = d + 1; e < n; e++) out.push([cards[a], cards[b], cards[c], cards[d], cards[e]]);
-    return out;
+  function getSeatLastCardSlot(seatId) {
+    const container = seatId === 0 ? el.playerSeat : el.seatsLayer;
+    const seatEl = container.querySelector(`[data-seat="${seatId}"]`);
+    return seatEl ? seatEl.querySelector(".seat-cards .card-slot:last-child") : null;
   }
 
-  function evaluateBest(cards) {
-    if (cards.length < 5) return describeHand(cards);
-    let best = null;
-    for (const combo of combos5(cards)) {
-      const res = evaluate5(combo);
-      if (!best || compareScore(res.score, best.score) > 0) best = res;
-    }
-    return best;
-  }
-
-  function describeHand(cards) {
-    if (!cards || cards.length === 0) return { cat: -1, score: [-1], name: "—" };
-    if (cards.length >= 5) return evaluateBest(cards);
-
-    const vals = cards.map((c) => RANK_ORDER[c.rank]).sort((a, b) => b - a);
-    const counts = {};
-    vals.forEach((v) => (counts[v] = (counts[v] || 0) + 1));
-    const groups = Object.entries(counts)
-      .map(([v, c]) => ({ v: Number(v), c }))
-      .sort((a, b) => b.c - a.c || b.v - a.v);
-
-    if (groups[0].c >= 3) return { cat: 3, score: [3, groups[0].v], name: `三条 ${rankName(groups[0].v)}` };
-    if (groups[0].c === 2 && groups[1] && groups[1].c === 2)
-      return { cat: 2, score: [2, groups[0].v, groups[1].v], name: "两对" };
-    if (groups[0].c === 2) return { cat: 1, score: [1, groups[0].v], name: `一对 ${rankName(groups[0].v)}` };
-    return { cat: 0, score: [0, vals[0]], name: `高牌 ${rankName(vals[0])}` };
-  }
-
-  /* ===== 牌堆 ===== */
-  function newDeck() {
-    const deck = [];
-    for (const suit of SUITS) for (const rank of RANKS) deck.push({ rank, suit: suit.s, color: suit.color, uid: 0 });
-    for (let i = deck.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [deck[i], deck[j]] = [deck[j], deck[i]];
-    }
-    return deck;
-  }
-
-  function draw() {
-    if (state.deck.length === 0) state.deck = newDeck();
-    const card = state.deck.pop();
-    card.uid = ++uid;
-    return card;
-  }
-
-  /* ===== 状态 ===== */
-  function makePlayer(id, opt) {
+  /* =========================================================
+     游戏核心状态与流程
+     ========================================================= */
+  function freshState() {
     return {
-      id,
-      name: opt.name,
-      avatar: opt.avatar,
-      isHuman: !!opt.isHuman,
-      profile: opt.profile || null,
-      chips: START_CHIPS,
-      hole: [],
-      bet: 0,
-      totalBet: 0,
-      folded: false,
-      allIn: false,
-      needsToAct: false,
-      revealed: false,
-      lastAction: "",
-      best: null,
-      isWinner: false,
-      speech: "",
-      speechTimer: null,
-    };
-  }
-
-  function createState() {
-    const players = [makePlayer(0, { name: "你", avatar: "🤵", isHuman: true })];
-    AI_PROFILES.forEach((prof, i) => players.push(makePlayer(i + 1, { name: prof.name, avatar: prof.avatar, profile: prof })));
-    return {
-      players,
-      board: [],
+      seatCount: 4,
+      locked: false,
+      players: buildPlayers(4),
       deck: [],
+      board: [],
       pot: 0,
-      dealer: -1,
-      phase: "idle", // idle | preflop | flop | turn | river | showdown | handover
       currentBet: 0,
       minRaise: BB,
-      activeIndex: -1,
+      dealerIndex: 0,
+      turnIndex: -1,
+      phase: "idle", // idle | dealing | preflop | flop | turn | river | showdown | ended
       handNo: 0,
-      pending: null,
-      raiseOpen: false,
+      revealAll: false,
       busy: false,
-      message: "点击「开始牌局」入座 · 盲注 $10 / $20",
+      message: "点击「开始牌局」入座（4人局） · 盲注 $10 / $20",
     };
   }
 
-  /* ===== DOM 构建 ===== */
-  function cardEl(card, faceDown) {
+  function activePlayers() {
+    return state.players.filter((p) => !p.folded);
+  }
+
+  function canAct(p) {
+    return !p.folded && !p.allIn && p.chips > 0;
+  }
+
+  function nextSeat(from, pred) {
+    const n = state.players.length;
+    for (let step = 1; step <= n; step++) {
+      const idx = (from + step) % n;
+      if (pred(state.players[idx])) return idx;
+    }
+    return -1;
+  }
+
+  const SPEECH_CHANCE = {
+    fold: 0.18,
+    check: 0.18,
+    call: 0.22,
+    raise: 0.35,
+    allin: 0.7,
+    win: 0.8,
+  };
+
+  function say(player, type) {
+    if (!player || player.isHuman || !player.profile || !state) return;
+    const pool = player.profile.lines[type];
+    if (!pool || !pool.length) return;
+
+    const now = Date.now();
+    const isHighlight = type === "win" || type === "allin";
+    // 冷却控制：同一角色 10 秒内不重复发言，全桌 2.2 秒内不连续刷屏（胜利/全下除外）
+    if (!isHighlight) {
+      if (now - (player.lastSayAt || 0) < 10000) return;
+      if (now - (state.lastSayAt || 0) < 2200) return;
+    }
+
+    const chance = SPEECH_CHANCE[type] ?? 0.22;
+    if (Math.random() > chance) return;
+
+    player.lastSayAt = now;
+    state.lastSayAt = now;
+    player.bubble = pick(pool);
+    clearTimeout(player.bubbleTimer);
+    player.bubbleTimer = setTimeout(() => {
+      if (!state) return;
+      player.bubble = "";
+      renderSeats();
+    }, 3400);
+  }
+
+  function commitChips(player, amount) {
+    const actual = Math.min(player.chips, Math.max(0, Math.round(amount)));
+    player.chips -= actual;
+    player.bet += actual;
+    player.totalBet += actual;
+    state.pot += actual;
+    if (player.chips === 0) {
+      player.allIn = true;
+    }
+    return actual;
+  }
+
+  /* 淘汰 AI 轮换：输光 (< BB) 时从角色池中抽人补位（可能换新人，也可能同一人换袋金币回来） */
+  function replaceBustedAIs() {
+    const events = [];
+    for (let i = 1; i < state.players.length; i++) {
+      const p = state.players[i];
+      if (p.chips >= BB) continue;
+
+      const oldName = p.name;
+      const otherActiveNames = new Set();
+      for (let j = 1; j < state.players.length; j++) {
+        if (j !== i && state.players[j].profile) {
+          otherActiveNames.add(state.players[j].profile.name);
+        }
+      }
+
+      const candidates = AI_PROFILES.filter((prof) => !otherActiveNames.has(prof.name));
+      const picked = candidates.length > 0 ? pick(candidates) : p.profile;
+
+      p.chips = START_CHIPS;
+      clearTimeout(p.bubbleTimer);
+      p.bubble = "";
+      p.lastSayAt = 0;
+
+      if (picked && picked.name !== oldName) {
+        p.name = picked.name;
+        p.avatar = picked.avatar;
+        p.profile = picked;
+        const oldCard = el.seatsLayer.querySelector(`[data-seat="${p.id}"]`);
+        if (oldCard) oldCard.remove();
+        events.push(`「${oldName}」输光离场，「${picked.name}」加入了牌桌`);
+      } else {
+        events.push(`${oldName} 又换了一袋金币上桌`);
+      }
+    }
+
+    if (events.length > 0 && window.CasinoShell) {
+      window.CasinoShell.toast(events.join("；"), 3600);
+    }
+  }
+
+  async function startHand() {
+    if (!state || state.busy) return;
+    clearTimers();
+    hideRaisePanel();
+
+    state.locked = true;
+    state.busy = true;
+
+    const me = state.players[0];
+    if (me.chips < BB) {
+      me.chips = START_CHIPS;
+      window.CasinoShell && window.CasinoShell.toast("你的筹码已补充至 $1,000");
+    }
+    replaceBustedAIs();
+
+    const n = state.players.length;
+    state.deck = createDeck();
+    state.board = [];
+    state.pot = 0;
+    state.currentBet = BB;
+    state.minRaise = BB;
+    state.revealAll = false;
+    state.phase = "dealing";
+    state.turnIndex = -1;
+    state.dealerIndex = state.handNo === 0 ? 0 : (state.dealerIndex + 1) % n;
+    state.handNo += 1;
+
+    for (const p of state.players) {
+      p.cards = [];
+      p.bet = 0;
+      p.totalBet = 0;
+      p.folded = false;
+      p.allIn = false;
+      p.acted = false;
+      p.actionText = "";
+      p.handName = "";
+      p.winner = false;
+    }
+
+    const sbIndex = nextSeat(state.dealerIndex, () => true);
+    const bbIndex = nextSeat(sbIndex, () => true);
+
+    commitChips(state.players[sbIndex], SB);
+    state.players[sbIndex].actionText = `小盲 $${SB}`;
+
+    commitChips(state.players[bbIndex], BB);
+    state.players[bbIndex].actionText = `大盲 $${BB}`;
+
+    sound() && sound().playChip(120);
+    state.message = `第 ${state.handNo} 局 · 正在发底牌…`;
+    render();
+    await sleep(420);
+
+    // 按顺时针分两轮逐张发底牌，每发一张飞入座位并停顿
+    for (let r = 0; r < 2; r++) {
+      for (let i = 1; i <= n; i++) {
+        const idx = (state.dealerIndex + i) % n;
+        const p = state.players[idx];
+        p.cards.push(state.deck.pop());
+        renderSeats();
+        if (p.isHuman) renderHud();
+        await animateDealSlot(getSeatLastCardSlot(p.id), 450);
+      }
+    }
+
+    state.phase = "preflop";
+    state.busy = false;
+    state.turnIndex = nextSeat(bbIndex, canAct);
+    state.message = `第 ${state.handNo} 局 · 翻牌前下注`;
+    render();
+    scheduleTurn();
+  }
+
+  function isBettingRoundDone() {
+    const alive = activePlayers();
+    if (alive.length <= 1) return true;
+    const actors = alive.filter(canAct);
+    if (actors.length === 0) return true;
+    return actors.every((p) => p.acted && p.bet === state.currentBet);
+  }
+
+  async function dealBoardCards(count, stepDelay = 520) {
+    state.deck.pop(); // 烧牌
+    for (let i = 0; i < count; i++) {
+      state.board.push(state.deck.pop());
+      renderBoard();
+      renderHud();
+      await animateDealSlot(el.boardCards.lastElementChild, stepDelay);
+    }
+  }
+
+  async function advanceStreet() {
+    if (!state) return;
+
+    for (const p of state.players) {
+      p.bet = 0;
+      p.acted = false;
+      if (!p.folded && !p.allIn) p.actionText = "";
+    }
+    state.currentBet = 0;
+    state.minRaise = BB;
+
+    const alive = activePlayers();
+    if (alive.length <= 1) {
+      finishByFold(alive[0]);
+      return;
+    }
+
+    state.busy = true;
+    state.turnIndex = -1;
+    renderActions();
+
+    if (state.phase === "preflop") {
+      state.phase = "flop";
+      state.message = "正在发出翻牌（Flop）…";
+      renderBoard();
+      await dealBoardCards(3, 520);
+    } else if (state.phase === "flop") {
+      state.phase = "turn";
+      state.message = "正在发出转牌（Turn）…";
+      renderBoard();
+      await dealBoardCards(1, 600);
+    } else if (state.phase === "turn") {
+      state.phase = "river";
+      state.message = "正在发出河牌（River）…";
+      renderBoard();
+      await dealBoardCards(1, 600);
+    } else if (state.phase === "river") {
+      state.busy = false;
+      runShowdown();
+      return;
+    }
+
+    const actors = alive.filter(canAct);
+    if (actors.length <= 1) {
+      // 全下跑马：自动亮牌并逐街停顿发完剩余公共牌
+      state.revealAll = true;
+      state.turnIndex = -1;
+      state.busy = true;
+      state.message = "全下对决 · 亮牌发出剩余公共牌…";
+      render();
+      await sleep(900);
+      await advanceStreet();
+      return;
+    }
+
+    state.busy = false;
+    state.turnIndex = nextSeat(state.dealerIndex, canAct);
+    const streetNames = { flop: "翻牌圈 FLOP", turn: "转牌圈 TURN", river: "河牌圈 RIVER" };
+    state.message = streetNames[state.phase] || "";
+    render();
+    scheduleTurn();
+  }
+
+  function finishByFold(winner) {
+    state.phase = "ended";
+    state.turnIndex = -1;
+    state.busy = false;
+    const won = state.pot;
+    winner.chips += won;
+    winner.winner = true;
+    winner.actionText = `赢得 ${formatMoney(won)}`;
+    state.pot = 0;
+
+    if (winner.isHuman) {
+      sound() && sound().playWin();
+    } else {
+      say(winner, "win");
+      sound() && sound().playChip(200);
+    }
+
+    state.message = `其余玩家均已弃牌，${winner.name} 独揽底池 ${formatMoney(won)}！`;
+    render();
+  }
+
+  function runShowdown() {
+    state.phase = "showdown";
+    state.revealAll = true;
+    state.turnIndex = -1;
+    state.busy = false;
+
+    const alive = activePlayers();
+    const evalMap = new Map();
+    for (const p of alive) {
+      const ev = evaluateBest([...p.cards, ...state.board]);
+      evalMap.set(p.id, ev);
+      p.handName = ev ? ev.name : "";
+    }
+
+    // 边池精确分配（支持多人不同筹码全下）
+    const levels = [
+      ...new Set(state.players.filter((p) => p.totalBet > 0).map((p) => p.totalBet)),
+    ].sort((a, b) => a - b);
+
+    let prev = 0;
+    const payouts = new Map();
+    for (const lv of levels) {
+      const slice = lv - prev;
+      prev = lv;
+      if (slice <= 0) continue;
+
+      const contributors = state.players.filter((p) => p.totalBet >= lv);
+      const sidePot = slice * contributors.length;
+      const eligible = contributors.filter((p) => !p.folded);
+      if (!eligible.length) continue;
+
+      let bestScore = -1;
+      for (const p of eligible) {
+        const sc = evalMap.get(p.id).score;
+        if (sc > bestScore) bestScore = sc;
+      }
+      const tierWinners = eligible.filter((p) => evalMap.get(p.id).score === bestScore);
+      const share = Math.floor(sidePot / tierWinners.length);
+      let rem = sidePot - share * tierWinners.length;
+
+      for (const w of tierWinners) {
+        const bonus = rem > 0 ? 1 : 0;
+        if (rem > 0) rem -= 1;
+        payouts.set(w.id, (payouts.get(w.id) || 0) + share + bonus);
+      }
+    }
+
+    const summary = [];
+    for (const [id, amount] of payouts.entries()) {
+      const p = state.players.find((pl) => pl.id === id);
+      p.chips += amount;
+      p.winner = true;
+      p.actionText = `赢得 ${formatMoney(amount)}`;
+      summary.push(`${p.name}（${p.handName}）+${formatMoney(amount)}`);
+    }
+
+    state.pot = 0;
+    state.phase = "ended";
+
+    const humanWon = payouts.has(0);
+    if (humanWon) {
+      sound() && sound().playWin();
+    } else {
+      const firstAiWinner = state.players.find((p) => !p.isHuman && p.winner);
+      if (firstAiWinner) say(firstAiWinner, "win");
+      sound() && sound().playLose();
+    }
+
+    state.message = `摊牌结算：${summary.join(" · ")}`;
+    render();
+  }
+
+  function applyAction(player, action, raiseTo = 0) {
+    if (!state || state.busy) return;
+    hideRaisePanel();
+    const toCall = Math.max(0, state.currentBet - player.bet);
+
+    if (action === "fold") {
+      player.folded = true;
+      player.acted = true;
+      player.actionText = "弃牌";
+      say(player, "fold");
+      sound() && sound().playClick();
+    } else if (action === "check") {
+      player.acted = true;
+      player.actionText = "过牌";
+      say(player, "check");
+      sound() && sound().playClick();
+    } else if (action === "call") {
+      const paid = commitChips(player, toCall);
+      player.acted = true;
+      player.actionText = player.allIn ? `全下 ${formatMoney(player.bet)}` : `跟注 $${paid}`;
+      say(player, player.allIn ? "allin" : "call");
+      sound() && sound().playChip(paid);
+    } else if (action === "raise") {
+      const maxTotal = player.bet + player.chips;
+      const target = Math.min(maxTotal, Math.max(state.currentBet + state.minRaise, raiseTo));
+      const added = target - player.bet;
+      const raiseDiff = target - state.currentBet;
+      commitChips(player, added);
+
+      if (raiseDiff >= state.minRaise) {
+        state.minRaise = raiseDiff;
+      }
+      state.currentBet = Math.max(state.currentBet, player.bet);
+
+      for (const other of state.players) {
+        if (other.id !== player.id && !other.folded && !other.allIn) {
+          other.acted = false;
+        }
+      }
+      player.acted = true;
+      player.actionText = player.allIn ? `全下 ${formatMoney(player.bet)}` : `加注到 ${formatMoney(player.bet)}`;
+      say(player, player.allIn ? "allin" : "raise");
+      sound() && sound().playChip(added);
+    } else if (action === "allin") {
+      const added = player.chips;
+      const target = player.bet + added;
+      const raiseDiff = target - state.currentBet;
+      commitChips(player, added);
+
+      if (target > state.currentBet) {
+        if (raiseDiff >= state.minRaise) {
+          state.minRaise = raiseDiff;
+        }
+        state.currentBet = target;
+        for (const other of state.players) {
+          if (other.id !== player.id && !other.folded && !other.allIn) {
+            other.acted = false;
+          }
+        }
+      }
+      player.acted = true;
+      player.actionText = `全下 ${formatMoney(player.bet)}`;
+      say(player, "allin");
+      sound() && sound().playChip(added);
+    }
+
+    const alive = activePlayers();
+    if (alive.length <= 1) {
+      finishByFold(alive[0]);
+      return;
+    }
+
+    if (isBettingRoundDone()) {
+      state.turnIndex = -1;
+      state.busy = true;
+      render();
+      addTimer(() => {
+        if (!state) return;
+        state.busy = false;
+        runAsync(advanceStreet);
+      }, 850);
+      return;
+    }
+
+    state.turnIndex = nextSeat(player.id, canAct);
+    render();
+    scheduleTurn();
+  }
+
+  function scheduleTurn() {
+    if (!state || state.turnIndex < 0) return;
+    const current = state.players[state.turnIndex];
+    if (!current || current.isHuman) return;
+
+    state.busy = true;
+    renderActions();
+    addTimer(() => {
+      if (!state) return;
+      state.busy = false;
+      decideAI(current);
+    }, 760 + Math.random() * 420);
+  }
+
+  function decideAI(ai) {
+    const prof = ai.profile;
+    const toCall = Math.max(0, state.currentBet - ai.bet);
+    let strength = 0.4;
+
+    if (state.phase === "preflop") {
+      strength = preflopStrength(ai.cards);
+    } else {
+      const ev = evaluateBest([...ai.cards, ...state.board]);
+      const cat = ev ? ev.category : 0;
+      strength = Math.min(0.99, 0.22 + cat * 0.12 + Math.random() * 0.08);
+    }
+
+    const potOdds = toCall > 0 ? toCall / (state.pot + toCall) : 0;
+    const isBluffing = Math.random() < prof.bluff;
+    const effective = Math.min(0.99, strength + (isBluffing ? 0.24 : 0));
+
+    // 免费过牌
+    if (toCall === 0) {
+      if (effective > 0.62 && Math.random() < prof.aggr && ai.chips > BB) {
+        const betSize = Math.max(BB, Math.round((state.pot * (0.45 + Math.random() * 0.4)) / 10) * 10);
+        if (betSize >= ai.chips * 0.85) {
+          applyAction(ai, "allin");
+        } else {
+          applyAction(ai, "raise", ai.bet + betSize);
+        }
+      } else {
+        applyAction(ai, "check");
+      }
+      return;
+    }
+
+    // 面对下注
+    const threshold = prof.tight * 0.55 + potOdds * 0.65;
+    if (effective < threshold && !isBluffing) {
+      applyAction(ai, "fold");
+      return;
+    }
+
+    if (toCall >= ai.chips) {
+      if (effective >= 0.66) {
+        applyAction(ai, "allin");
+      } else {
+        applyAction(ai, "fold");
+      }
+      return;
+    }
+
+    if (effective > 0.74 && Math.random() < prof.aggr * 0.75) {
+      const raiseTo = state.currentBet + Math.max(state.minRaise, Math.round((state.pot * 0.6) / 10) * 10);
+      if (raiseTo >= ai.bet + ai.chips) {
+        applyAction(ai, "allin");
+      } else {
+        applyAction(ai, "raise", raiseTo);
+      }
+    } else {
+      applyAction(ai, "call");
+    }
+  }
+
+  /* =========================================================
+     UI 渲染（原地更新 DOM，避免重绘闪烁与动画重播）
+     ========================================================= */
+  function cardKey(card, faceUp) {
+    return `${faceUp ? "U" : "D"}-${card.suit}${card.label}`;
+  }
+
+  function createCardNode(card, faceUp) {
     const slot = document.createElement("div");
-    slot.className = "card-slot";
+    slot.className = "card-slot card-enter";
+    slot.dataset.key = cardKey(card, faceUp);
 
     const inner = document.createElement("div");
-    inner.className = "card-inner" + (faceDown ? " is-flipped" : "");
+    inner.className = "card-inner" + (faceUp ? "" : " is-flipped");
 
     const front = document.createElement("div");
-    front.className = `card-face card-front ${card.color}`;
+    front.className = "card-face card-front " + card.color;
     front.innerHTML = `
-      <div class="card-corner top">
-        <span class="card-rank">${card.rank}</span>
+      <div class="card-corner">
+        <span class="card-rank">${card.label}</span>
         <span class="card-suit-small">${card.suit}</span>
       </div>
       <div class="card-center-suit">${card.suit}</div>
       <div class="card-corner bottom">
-        <span class="card-rank">${card.rank}</span>
+        <span class="card-rank">${card.label}</span>
         <span class="card-suit-small">${card.suit}</span>
       </div>
     `;
@@ -301,782 +1054,332 @@
     return slot;
   }
 
-  /** 按 uid 差异更新牌面，避免每次渲染都重建（保留动画） */
-  function diffCards(container, cards, faceDown) {
-    if (!container) return;
-    const wanted = cards.map((c) => `u${c.uid}`);
-    [...container.children].forEach((ch) => {
-      if (!wanted.includes(ch.dataset.uid)) ch.remove();
-    });
+  function syncCards(container, cards, faceUp) {
+    const wantedKeys = cards.map((c) => cardKey(c, faceUp));
+    const currentNodes = [...container.children];
+    const same =
+      currentNodes.length === wantedKeys.length &&
+      currentNodes.every((node, i) => node.dataset.key === wantedKeys[i]);
+    if (same) return;
 
-    cards.forEach((c, i) => {
-      let slot = container.querySelector(`[data-uid="u${c.uid}"]`);
-      if (!slot) {
-        slot = cardEl(c, faceDown);
-        slot.dataset.uid = `u${c.uid}`;
-        slot.classList.add("card-enter");
-        container.appendChild(slot);
-      } else {
-        const inner = slot.querySelector(".card-inner");
-        const isDown = inner.classList.contains("is-flipped");
-        if (isDown !== faceDown) {
-          inner.classList.toggle("is-flipped", faceDown);
-          if (!faceDown && sound) sound.playCardFlip();
-        }
-      }
-      if (container.children[i] !== slot) container.insertBefore(slot, container.children[i] || null);
-    });
-  }
-
-  function buildSeat(p) {
-    const seat = document.createElement("div");
-    seat.className = `seat seat-pos-${p.id}` + (p.isHuman ? " is-player" : "");
-    seat.dataset.id = p.id;
-    seat.innerHTML = `
-      <div class="speech-bubble" data-role="speech"></div>
-      <div class="dealer-chip" data-role="dealer">D</div>
-      <div class="seat-top">
-        <div class="seat-avatar">${p.avatar}</div>
-        <div class="seat-info">
-          <div class="seat-name">${p.name}</div>
-          <div class="seat-chips" data-role="chips">$0</div>
-        </div>
-      </div>
-      <div class="seat-cards" data-role="cards"></div>
-      <div class="seat-meta">
-        <span class="seat-action" data-role="action"></span>
-        <span class="seat-bet" data-role="bet"></span>
-      </div>
-      <div class="seat-handname" data-role="handname"></div>
-    `;
-    return seat;
-  }
-
-  function updateSeat(seat, p) {
-    const s = state;
-    seat.classList.toggle("folded", p.folded);
-    seat.classList.toggle("active", s.activeIndex === p.id && !p.folded);
-    seat.classList.toggle("allin", p.allIn && !p.folded);
-    seat.classList.toggle("winner", p.isWinner);
-
-    seat.querySelector('[data-role="chips"]').textContent = fmt(p.chips);
-    seat.querySelector('[data-role="action"]').textContent = p.lastAction || "";
-    seat.querySelector('[data-role="bet"]').textContent = p.bet > 0 ? fmt(p.bet) : "";
-    seat.querySelector('[data-role="dealer"]').classList.toggle("show", s.dealer === p.id);
-
-    const bubble = seat.querySelector('[data-role="speech"]');
-    bubble.textContent = p.speech || "";
-    bubble.classList.toggle("show", !!p.speech);
-
-    const down = !p.isHuman && !p.revealed;
-    diffCards(seat.querySelector('[data-role="cards"]'), p.hole, down);
-
-    const handnameEl = seat.querySelector('[data-role="handname"]');
-    let handText = "";
-    if (p.isHuman && p.hole.length) {
-      const desc = describeHand([...p.hole, ...s.board]);
-      handText = `牌型 · ${desc.name}`;
-    } else if (p.revealed && !p.folded && p.hole.length) {
-      handText = p.best ? p.best.name : "";
+    // 若仅是同一张牌从暗牌翻开为明牌，平滑执行 3D 翻牌而非销毁重建
+    if (
+      currentNodes.length === cards.length &&
+      faceUp &&
+      currentNodes.every((node, i) => node.dataset.key === cardKey(cards[i], false))
+    ) {
+      currentNodes.forEach((node, i) => {
+        node.dataset.key = wantedKeys[i];
+        const inner = node.querySelector(".card-inner");
+        if (inner) inner.classList.remove("is-flipped");
+      });
+      return;
     }
-    handnameEl.textContent = handText;
-    handnameEl.classList.toggle("show", !!handText);
+
+    // 增量追加：逐张发牌时保留已有牌的 DOM 与动画状态，只创建新发出的牌
+    if (
+      currentNodes.length < cards.length &&
+      currentNodes.every((node, i) => node.dataset.key === wantedKeys[i])
+    ) {
+      for (let i = currentNodes.length; i < cards.length; i++) {
+        container.appendChild(createCardNode(cards[i], faceUp));
+      }
+      return;
+    }
+
+    container.innerHTML = "";
+    cards.forEach((c) => container.appendChild(createCardNode(c, faceUp)));
+  }
+
+  function ensureSeatDom(container, player, posClass) {
+    let card = container.querySelector(`[data-seat="${player.id}"]`);
+    if (!card) {
+      card = document.createElement("div");
+      card.className = `seat ${posClass} ${player.isHuman ? "is-player" : ""}`;
+      card.dataset.seat = String(player.id);
+      card.innerHTML = `
+        <div class="dealer-chip">D</div>
+        <div class="speech-bubble"></div>
+        <div class="seat-top">
+          <div class="seat-avatar">${player.avatar}</div>
+          <div class="seat-info">
+            <div class="seat-name">${player.name}</div>
+            <div class="seat-chips"></div>
+          </div>
+        </div>
+        <div class="seat-cards"></div>
+        <div class="seat-meta">
+          <span class="seat-action"></span>
+          <span class="seat-bet"></span>
+        </div>
+        <div class="seat-handname"></div>
+      `;
+      container.appendChild(card);
+    } else {
+      card.className = `seat ${posClass} ${player.isHuman ? "is-player" : ""}`;
+    }
+
+    const isTurn = state.turnIndex === player.id && !state.busy;
+    card.classList.toggle("active", isTurn);
+    card.classList.toggle("folded", player.folded);
+    card.classList.toggle("winner", player.winner);
+
+    card.querySelector(".dealer-chip").classList.toggle(
+      "show",
+      state.handNo > 0 && state.dealerIndex === player.id
+    );
+
+    const bubbleEl = card.querySelector(".speech-bubble");
+    if (player.bubble) {
+      bubbleEl.textContent = player.bubble;
+      bubbleEl.classList.add("show");
+    } else {
+      bubbleEl.classList.remove("show");
+    }
+
+    card.querySelector(".seat-chips").textContent = formatMoney(player.chips);
+    card.querySelector(".seat-action").textContent = player.actionText;
+    card.querySelector(".seat-bet").textContent = player.bet > 0 ? formatMoney(player.bet) : "";
+
+    const handEl = card.querySelector(".seat-handname");
+    if (player.handName) {
+      handEl.textContent = player.handName;
+      handEl.classList.add("show");
+    } else {
+      handEl.textContent = "";
+      handEl.classList.remove("show");
+    }
+
+    const showCards = player.isHuman || (state.revealAll && !player.folded);
+    syncCards(card.querySelector(".seat-cards"), player.cards, showCards);
   }
 
   function renderSeats() {
-    state.players.forEach((p) => {
-      const host = p.isHuman ? el.playerSeat : el.seatsLayer;
-      let seat = host.querySelector(`.seat[data-id="${p.id}"]`);
-      if (!seat) {
-        seat = buildSeat(p);
-        host.appendChild(seat);
-      }
-      updateSeat(seat, p);
-    });
+    el.table.classList.toggle("table-6", state.seatCount === 6);
+    for (let i = 1; i < state.players.length; i++) {
+      ensureSeatDom(el.seatsLayer, state.players[i], `seat-pos-${i}`);
+    }
+    ensureSeatDom(el.playerSeat, state.players[0], "seat-pos-0");
   }
 
   function renderBoard() {
-    diffCards(el.boardCards, state.board, false);
-  }
-
-  function renderPot() {
-    el.potValue.textContent = fmt(state.pot);
-  }
-
-  function renderMessage() {
+    syncCards(el.boardCards, state.board, true);
+    el.potValue.textContent = formatMoney(state.pot);
     el.message.textContent = state.message;
   }
 
-  function updateTopStats() {
-    if (!window.CasinoShell) return;
-    window.CasinoShell.setStats("你的筹码 CHIPS", fmt(state.players[0].chips), "盲注 BLINDS", "$10 / $20");
+  function renderHud() {
+    const me = state.players[0];
+    const all = [...me.cards, ...state.board];
+    let handLabel = "—";
+    if (me.folded) {
+      handLabel = "已弃牌";
+    } else if (all.length >= 5) {
+      const ev = evaluateBest(all);
+      handLabel = ev ? ev.name : "—";
+    } else if (me.cards.length === 2) {
+      handLabel = me.cards[0].value === me.cards[1].value ? "口袋对子" : "起手底牌";
+    }
+
+    const inHand = state.phase !== "idle" && state.phase !== "ended" && state.phase !== "dealing";
+    const toCall = inHand ? Math.max(0, state.currentBet - me.bet) : 0;
+
+    el.hudHand.textContent = handLabel;
+    el.hudPot.textContent = formatMoney(state.pot);
+    el.hudCall.textContent = inHand ? (toCall === 0 ? "可过牌" : formatMoney(toCall)) : "—";
+    el.hudHint.textContent = `盲注 $${SB} / $${BB} · ${state.seatCount}人无限注`;
   }
 
   function renderActions() {
     const s = state;
-    const human = s.players[0];
-    const toCall = Math.max(0, s.currentBet - human.bet);
-    const isTurn = !!s.pending;
+    const me = s.players[0];
+    const inHand =
+      s.phase !== "idle" &&
+      s.phase !== "dealing" &&
+      s.phase !== "ended" &&
+      s.phase !== "showdown";
+    const myTurn = inHand && s.turnIndex === 0 && !s.busy && canAct(me);
 
-    el.foldBtn.disabled = !isTurn;
-    el.callBtn.disabled = !isTurn;
-    el.raiseBtn.disabled = !isTurn || human.bet + human.chips <= s.currentBet;
-    el.allinBtn.disabled = !isTurn || human.chips <= 0;
-    el.callBtn.textContent = toCall > 0 ? `跟注 CALL ${fmt(Math.min(toCall, human.chips))}` : "过牌 CHECK";
+    el.foldBtn.disabled = !myTurn;
+    el.callBtn.disabled = !myTurn;
+    el.raiseBtn.disabled = !myTurn;
+    el.allinBtn.disabled = !myTurn || me.chips <= 0;
 
-    const showNext = s.phase === "idle" || s.phase === "handover";
-    [el.foldBtn, el.callBtn, el.raiseBtn, el.allinBtn].forEach((b) => b.classList.toggle("hidden", showNext));
-    el.nextBtn.classList.toggle("hidden", !showNext);
-    el.nextBtn.textContent = s.handNo === 0 ? "开始牌局 DEAL" : "下一局 NEXT HAND";
-    el.nextBtn.disabled = s.busy;
-
-    if (!isTurn && !showNext) {
-      el.turnHint.textContent =
-        s.phase === "showdown" ? "摊牌中…" : s.activeIndex >= 0 ? `等待 ${s.players[s.activeIndex].name} 行动…` : "发牌中…";
-    } else if (isTurn) {
-      el.turnHint.textContent = toCall > 0 ? `你需要跟注 ${fmt(toCall)}` : "无人下注，可以过牌或加注";
-    } else {
-      el.turnHint.textContent = "盲注 $10 / $20 · 有效筹码封顶";
+    // 4人桌 / 6人桌切换按钮：仅在开局前未锁定状态下显示，点击开始牌局后彻底隐藏
+    const showSeatsBtn = !s.locked && s.handNo === 0 && s.phase === "idle";
+    if (el.seatsBtn) {
+      el.seatsBtn.classList.toggle("hidden", !showSeatsBtn);
+      el.seatsBtn.textContent = s.seatCount === 4 ? "4人桌（切换6人）" : "6人桌（切换4人）";
     }
 
-    el.hudHand.textContent = human.hole.length ? describeHand([...human.hole, ...s.board]).name : "—";
-    el.hudPot.textContent = fmt(s.pot);
-    el.hudCall.textContent = toCall > 0 ? fmt(toCall) : "—";
+    const showNext = s.phase === "idle" || s.phase === "ended";
+    el.nextBtn.classList.toggle("hidden", !showNext);
+    el.nextBtn.disabled = s.busy;
+    el.nextBtn.textContent = s.handNo === 0 ? "开始牌局 DEAL" : "下一局 NEXT HAND";
+
+    if (!myTurn) {
+      el.callBtn.textContent = "跟注 CALL";
+      hideRaisePanel();
+      return;
+    }
+
+    const toCall = Math.max(0, s.currentBet - me.bet);
+    if (toCall === 0) {
+      el.callBtn.textContent = "过牌 CHECK";
+    } else if (toCall >= me.chips) {
+      el.callBtn.textContent = `跟注全下 ${formatMoney(me.chips)}`;
+    } else {
+      el.callBtn.textContent = `跟注 ${formatMoney(toCall)}`;
+    }
+
+    const minTotal = s.currentBet + s.minRaise;
+    const maxTotal = me.bet + me.chips;
+    el.raiseBtn.disabled = maxTotal <= s.currentBet || maxTotal < minTotal;
+  }
+
+  function renderTopBar() {
+    if (!window.CasinoShell) return;
+    const me = state.players[0];
+    window.CasinoShell.setStats(
+      "亚瑟筹码",
+      formatMoney(me.chips),
+      `盲注 · ${state.seatCount}人局`,
+      `$${SB} / $${BB}`
+    );
   }
 
   function render() {
-    if (!state) return;
     renderSeats();
     renderBoard();
-    renderPot();
-    renderMessage();
+    renderHud();
     renderActions();
-    updateTopStats();
+    renderTopBar();
   }
 
-  /* ===== 座位与流程工具 ===== */
-  const alivePlayers = () => state.players.filter((p) => !p.folded);
-  const ableToAct = () => state.players.filter((p) => !p.folded && !p.allIn);
+  /* =========================================================
+     加注滑块面板
+     ========================================================= */
+  function openRaisePanel() {
+    const me = state.players[0];
+    const minTotal = Math.min(me.bet + me.chips, state.currentBet + state.minRaise);
+    const maxTotal = me.bet + me.chips;
+    if (maxTotal <= state.currentBet) return;
 
-  function postBlind(p, amount, label) {
-    const amt = Math.min(amount, p.chips);
-    p.chips -= amt;
-    p.bet += amt;
-    p.totalBet += amt;
-    state.pot += amt;
-    if (p.chips === 0) p.allIn = true;
-    p.lastAction = `${label} ${fmt(amt)}`;
+    el.raiseSlider.min = String(minTotal);
+    el.raiseSlider.max = String(maxTotal);
+    el.raiseSlider.step = "10";
+    el.raiseSlider.value = String(minTotal);
+    el.raiseValue.textContent = formatMoney(minTotal);
+    el.raisePanel.classList.remove("hidden");
   }
 
-  function payChips(p, amount) {
-    const amt = Math.max(0, Math.min(amount, p.chips));
-    p.chips -= amt;
-    p.bet += amt;
-    p.totalBet += amt;
-    state.pot += amt;
-    if (p.chips === 0) p.allIn = true;
-    if (amt > 0 && sound) sound.playChip(amt >= 100 ? 80 : 0);
-    return amt;
+  function hideRaisePanel() {
+    el.raisePanel.classList.add("hidden");
   }
 
-  function firstPostflopIndex() {
-    for (let i = 1; i <= 4; i++) {
-      const idx = (state.dealer + i) % 4;
-      const p = state.players[idx];
-      if (!p.folded && !p.allIn) return idx;
-    }
-    return -1;
-  }
+  function bindEvents() {
+    if (initialized) return;
+    initialized = true;
 
-  function collectBets() {
-    state.players.forEach((p) => {
-      p.bet = 0;
+    el.foldBtn.addEventListener("click", () => applyAction(state.players[0], "fold"));
+
+    el.callBtn.addEventListener("click", () => {
+      const me = state.players[0];
+      const toCall = Math.max(0, state.currentBet - me.bet);
+      applyAction(me, toCall === 0 ? "check" : "call");
     });
-    state.currentBet = 0;
-    state.minRaise = BB;
-  }
 
-  function say(p, key) {
-    if (!p.profile) return;
-    const pool = p.profile.lines[key];
-    if (!pool || !pool.length) return;
-    p.speech = rand(pool);
-    clearTimeout(p.speechTimer);
-    p.speechTimer = setTimeout(() => {
-      p.speech = "";
-      renderSeats();
-    }, 2600);
-  }
-
-  /* ===== 开局 ===== */
-  function startHand() {
-    const s = state;
-    if (s.busy) return;
-    if (s.phase !== "idle" && s.phase !== "handover") return;
-
-    if (s.players[0].chips <= 0) {
-      s.message = "你的筹码已输光，点击右上角「重置」重新上桌";
-      render();
-      return;
-    }
-
-    s.players.forEach((p) => {
-      if (!p.isHuman && p.chips < BB) {
-        p.chips = START_CHIPS;
-        window.CasinoShell && window.CasinoShell.toast(`${p.name} 又换了一袋金币上桌`);
+    el.raiseBtn.addEventListener("click", () => {
+      if (el.raisePanel.classList.contains("hidden")) {
+        openRaisePanel();
+      } else {
+        hideRaisePanel();
       }
     });
 
-    s.handNo++;
-    s.deck = newDeck();
-    s.board = [];
-    s.pot = 0;
-    s.currentBet = 0;
-    s.minRaise = BB;
-    s.activeIndex = -1;
-    s.raiseOpen = false;
-    s.pending = null;
-    s.players.forEach((p) => {
-      p.hole = [];
-      p.bet = 0;
-      p.totalBet = 0;
-      p.folded = false;
-      p.allIn = false;
-      p.needsToAct = false;
-      p.revealed = false;
-      p.lastAction = "";
-      p.best = null;
-      p.isWinner = false;
-      p.speech = "";
-    });
-    s.dealer = (s.dealer + 1) % 4;
-    s.phase = "preflop";
-    s.busy = true;
-    s.message = `第 ${s.handNo} 局 · 庄家位：${s.players[s.dealer].name}`;
-    closeRaisePanel();
-    render();
+    el.allinBtn.addEventListener("click", () => applyAction(state.players[0], "allin"));
 
-    run(playHand);
-  }
-
-  async function playHand() {
-    const s = state;
-    const my = gen;
-    const sbIdx = (s.dealer + 1) % 4;
-    const bbIdx = (s.dealer + 2) % 4;
-
-    postBlind(s.players[sbIdx], SB, "小盲");
-    postBlind(s.players[bbIdx], BB, "大盲");
-    s.currentBet = BB;
-    s.minRaise = BB;
-    if (sound) sound.playChip(60);
-    render();
-    await sleep(420);
-
-    await dealHoleCards();
-    if (my !== gen) return;
-
-    s.message = "翻牌前 PRE-FLOP · 下注轮";
-    render();
-    await sleep(260);
-    await bettingRound((bbIdx + 1) % 4);
-    if (my !== gen) return;
-    if (alivePlayers().length <= 1) return finishByFold();
-
-    const streets = [
-      ["flop", 3, "翻牌 FLOP"],
-      ["turn", 1, "转牌 TURN"],
-      ["river", 1, "河牌 RIVER"],
-    ];
-
-    for (const [phase, count, label] of streets) {
-      s.phase = phase;
-      collectBets();
-      if (sound) sound.playChip(-200);
-      s.message = `${label} · 发公共牌`;
-      render();
-      await sleep(380);
-      if (my !== gen) return;
-
-      await dealBoard(count);
-      if (my !== gen) return;
-
-      s.message = `${label} · 下注轮`;
-      render();
-      await sleep(300);
-
-      if (alivePlayers().length <= 1) return finishByFold();
-      if (ableToAct().length <= 1) continue; // 全部 all-in，自动跑完牌面
-
-      await bettingRound(firstPostflopIndex());
-      if (my !== gen) return;
-      if (alivePlayers().length <= 1) return finishByFold();
-    }
-
-    collectBets();
-    render();
-    await showdown();
-  }
-
-  async function dealHoleCards() {
-    const s = state;
-    for (let round = 0; round < 2; round++) {
-      for (let i = 0; i < 4; i++) {
-        const p = s.players[(s.dealer + 1 + i) % 4];
-        p.hole.push(draw());
-        if (sound) sound.playCardSlide();
-        render();
-        await sleep(170);
-      }
-    }
-    render();
-  }
-
-  async function dealBoard(count) {
-    const s = state;
-    for (let i = 0; i < count; i++) {
-      s.board.push(draw());
-      if (sound) sound.playCardSlide();
-      render();
-      await sleep(240);
-    }
-  }
-
-  /* ===== 下注轮 ===== */
-  async function bettingRound(startIdx) {
-    const s = state;
-    const my = gen;
-    s.players.forEach((p) => {
-      p.needsToAct = !p.folded && !p.allIn;
-    });
-
-    let idx = startIdx;
-    let guard = 0;
-    while (guard++ < 200) {
-      if (my !== gen) return;
-      if (alivePlayers().length <= 1) break;
-      if (!s.players.some((p) => !p.folded && !p.allIn && p.needsToAct)) break;
-
-      const p = s.players[idx];
-      if (p && !p.folded && !p.allIn && p.needsToAct) {
-        s.activeIndex = idx;
-        render();
-        await takeTurn(p);
-        if (my !== gen) return;
-        s.activeIndex = -1;
-        render();
-      }
-      idx = (idx + 1) % 4;
-    }
-
-    s.players.forEach((p) => {
-      p.needsToAct = false;
-    });
-    s.activeIndex = -1;
-  }
-
-  async function takeTurn(p) {
-    const toCall = Math.max(0, state.currentBet - p.bet);
-
-    if (p.isHuman) {
-      const action = await waitHuman(p, toCall);
-      if (!action || action.type === "abort") return;
-      applyAction(p, action);
-      render();
-      return;
-    }
-
-    await sleep(700 + Math.random() * 500);
-    const action = decideAI(p, toCall);
-    say(p, action.type);
-    render();
-    await sleep(720);
-    applyAction(p, action);
-    render();
-  }
-
-  function waitHuman(p, toCall) {
-    return new Promise((resolve) => {
-      state.pending = { resolve, toCall, player: p };
-      state.raiseOpen = false;
-      render();
-    });
-  }
-
-  function resolveHuman(action) {
-    const pend = state.pending;
-    if (!pend) return;
-    state.pending = null;
-    state.raiseOpen = false;
-    closeRaisePanel();
-    pend.resolve(action);
-    render();
-  }
-
-  function applyAction(p, action) {
-    const s = state;
-    const toCall = Math.max(0, s.currentBet - p.bet);
-
-    switch (action.type) {
-      case "fold":
-        p.folded = true;
-        p.lastAction = "弃牌";
-        break;
-
-      case "check":
-        p.lastAction = "过牌";
-        break;
-
-      case "call": {
-        const amt = payChips(p, toCall);
-        p.lastAction = p.allIn ? `全下 ${fmt(p.bet)}` : `跟注 ${fmt(amt)}`;
-        break;
-      }
-
-      case "raise": {
-        let target = Math.min(action.to, p.bet + p.chips);
-        if (target <= s.currentBet) target = Math.min(s.currentBet + s.minRaise, p.bet + p.chips);
-        payChips(p, target - p.bet);
-        if (p.bet > s.currentBet) {
-          s.minRaise = Math.max(BB, p.bet - s.currentBet);
-          s.currentBet = p.bet;
-          s.players.forEach((o) => {
-            if (o !== p && !o.folded && !o.allIn) o.needsToAct = true;
-          });
-          p.lastAction = p.allIn ? `全下 ${fmt(p.bet)}` : `加注到 ${fmt(p.bet)}`;
-        } else {
-          p.lastAction = `跟注 ${fmt(p.bet)}`;
+    if (el.seatsBtn) {
+      el.seatsBtn.addEventListener("click", () => {
+        if (!state || state.busy || state.locked) return;
+        if (isMobilePortrait()) {
+          sound() && sound().playClick();
+          window.CasinoShell &&
+            window.CasinoShell.toast("六人局不适配手机竖屏，请横屏或使用电脑游玩", 3200);
+          return;
         }
-        break;
-      }
-
-      case "allin": {
-        payChips(p, p.chips);
-        if (p.bet > s.currentBet) {
-          s.minRaise = Math.max(BB, p.bet - s.currentBet);
-          s.currentBet = p.bet;
-          s.players.forEach((o) => {
-            if (o !== p && !o.folded && !o.allIn) o.needsToAct = true;
-          });
-          p.lastAction = `全下 ${fmt(p.bet)}`;
-        } else {
-          p.lastAction = `全下跟注 ${fmt(p.bet)}`;
-        }
-        break;
-      }
-      default:
-        break;
-    }
-
-    p.needsToAct = false;
-  }
-
-  /* ===== AI 决策 ===== */
-  function preflopStrength(hole) {
-    const vals = hole.map((c) => RANK_ORDER[c.rank]).sort((a, b) => b - a);
-    const [a, b] = vals;
-    const suited = hole[0].suit === hole[1].suit;
-    let s;
-    if (a === b) {
-      s = 0.5 + (a / 14) * 0.45;
-    } else {
-      s = ((a + b) / 28) * 0.52;
-      if (suited) s += 0.06;
-      if (a - b === 1) s += 0.05;
-      if (a >= 11 && b >= 10) s += 0.08;
-      if (a >= 13 && b >= 9) s += 0.04;
-    }
-    return clamp(s, 0.06, 0.95);
-  }
-
-  function aiStrength(p) {
-    const s = state;
-    if (s.board.length === 0) return preflopStrength(p.hole);
-    const best = evaluateBest([...p.hole, ...s.board]);
-    let v = CAT_BASE[best.cat];
-    const kicker = best.score[1] || 2;
-    v += (kicker / 14 - 0.5) * 0.05;
-    if (s.board.length >= 5) {
-      const boardBest = evaluateBest(s.board);
-      if (boardBest.cat >= best.cat) v -= 0.14; // 公共牌即可成型，自己的牌没有优势
-    }
-    return clamp(v, 0, 1);
-  }
-
-  function aiRaiseTo(p, frac) {
-    const s = state;
-    const toCall = Math.max(0, s.currentBet - p.bet);
-    const max = p.bet + p.chips;
-    let target = s.currentBet + Math.max(s.minRaise, Math.round(((s.pot + toCall) * frac) / 10) * 10);
-    target = Math.min(target, max);
-    if (target <= s.currentBet) return { type: toCall > 0 ? "call" : "check" };
-    return { type: "raise", to: target };
-  }
-
-  function decideAI(p, toCall) {
-    const prof = p.profile;
-    const noise = (Math.random() - 0.5) * 0.16;
-    let s = clamp(aiStrength(p) + noise, 0, 1);
-    if (Math.random() < prof.bluff) s += 0.12; // 偷鸡时虚张声势
-    const canRaise = p.bet + p.chips > state.currentBet;
-
-    if (toCall <= 0) {
-      if (canRaise && s > 0.7 && Math.random() < 0.35 + prof.aggr * 0.5) return aiRaiseTo(p, 0.55);
-      if (canRaise && s < 0.3 && Math.random() < prof.bluff) return aiRaiseTo(p, 0.6);
-      return { type: "check" };
-    }
-
-    const potOdds = toCall / (state.pot + toCall);
-    if (s < prof.tight * 0.62 + potOdds * 0.45) return { type: "fold" };
-    if (canRaise && s > 0.8 && Math.random() < 0.38 + prof.aggr * 0.45) return aiRaiseTo(p, 0.7);
-    if (p.chips <= toCall) return { type: "allin" };
-    return { type: "call" };
-  }
-
-  /* ===== 结算 ===== */
-  function finishByFold() {
-    const s = state;
-    const winner = alivePlayers()[0];
-    if (!winner) return;
-    const amount = s.pot;
-    winner.chips += amount;
-    winner.isWinner = true;
-    winner.revealed = false;
-    s.phase = "handover";
-    s.busy = false;
-    s.activeIndex = -1;
-    s.pending = null;
-    s.message = `${winner.name} 收下底池 ${fmt(amount)}（其余玩家全部弃牌）`;
-    if (sound) {
-      if (winner.isHuman) sound.playWin();
-      else sound.playLose();
-    }
-    render();
-  }
-
-  async function showdown() {
-    const s = state;
-    const my = gen;
-
-    s.phase = "showdown";
-    s.pending = null;
-    s.activeIndex = -1;
-    s.players.forEach((p) => {
-      if (!p.folded) p.revealed = true;
-    });
-    s.message = "摊牌 SHOWDOWN";
-    render();
-    await sleep(620);
-    if (my !== gen) return;
-
-    const contenders = s.players.filter((p) => !p.folded);
-    contenders.forEach((p) => {
-      p.best = evaluateBest([...p.hole, ...s.board]);
-    });
-    render();
-    await sleep(320);
-    if (my !== gen) return;
-
-    // 有效筹码封顶：有 All-in 时，超额部分退还，避免边池计算
-    const allIns = contenders.filter((p) => p.allIn);
-    if (allIns.length) {
-      const cap = Math.min(...allIns.map((p) => p.totalBet));
-      contenders.forEach((p) => {
-        if (p.totalBet > cap) {
-          const extra = p.totalBet - cap;
-          p.chips += extra;
-          s.pot -= extra;
-          p.totalBet = cap;
-        }
+        state.seatCount = state.seatCount === 4 ? 6 : 4;
+        state.players = buildPlayers(state.seatCount);
+        state.dealerIndex = 0;
+        state.pot = 0;
+        state.board = [];
+        state.message = `点击「开始牌局」入座（${state.seatCount}人局） · 盲注 $10 / $20`;
+        el.seatsLayer.innerHTML = "";
+        el.playerSeat.innerHTML = "";
+        sound() && sound().playChip(140);
+        render();
       });
     }
 
-    let best = contenders[0].best;
-    contenders.forEach((p) => {
-      if (compareScore(p.best.score, best.score) > 0) best = p.best;
+    el.nextBtn.addEventListener("click", () => runAsync(startHand));
+
+    el.raiseSlider.addEventListener("input", () => {
+      el.raiseValue.textContent = formatMoney(Number(el.raiseSlider.value));
     });
-    const winners = contenders.filter((p) => compareScore(p.best.score, best.score) === 0);
-    const pot = s.pot;
-    const share = Math.floor(pot / winners.length);
-    const remainder = pot - share * winners.length;
-    winners.forEach((p, i) => {
-      p.chips += share + (i === 0 ? remainder : 0);
-      p.isWinner = true;
-    });
-
-    const humanWon = winners.some((p) => p.isHuman);
-    if (sound) {
-      if (humanWon) {
-        if (best.cat >= 6) sound.playBlackjack();
-        else sound.playWin();
-      } else {
-        sound.playLose();
-      }
-    }
-
-    s.message = `${winners.map((w) => w.name).join("、")} 以「${best.name}」拿下底池 ${fmt(pot)}`;
-    s.phase = "handover";
-    s.busy = false;
-    render();
-
-    winners.forEach((w) => {
-      if (!w.isHuman) say(w, "win");
-    });
-    s.players.forEach((p) => {
-      if (!p.isHuman && !p.folded && !p.isWinner) say(p, "lose");
-    });
-    renderSeats();
-
-    if (s.players[0].chips <= 0) {
-      window.CasinoShell && window.CasinoShell.toast("你的筹码已输光，点击右上角「重置」重新上桌", 4200);
-    }
-  }
-
-  /* ===== 加注面板 ===== */
-  function raiseBounds() {
-    const p = state.players[0];
-    const max = p.bet + p.chips;
-    const min = Math.min(Math.max(state.currentBet + state.minRaise, BB), max);
-    return { min, max };
-  }
-
-  function suggestRaise(frac) {
-    const { min, max } = raiseBounds();
-    const toCall = Math.max(0, state.currentBet - state.players[0].bet);
-    let target = state.currentBet + Math.round(((state.pot + toCall) * frac) / 10) * 10;
-    return clamp(target, min, max);
-  }
-
-  function openRaisePanel() {
-    if (!state.pending) return;
-    const { min, max } = raiseBounds();
-    if (max <= state.currentBet) return;
-    state.raiseOpen = true;
-    el.raisePanel.classList.remove("hidden");
-    el.raiseSlider.min = String(min);
-    el.raiseSlider.max = String(max);
-    el.raiseSlider.step = "10";
-    el.raiseSlider.value = String(suggestRaise(0.5));
-    updateRaiseLabel();
-  }
-
-  function closeRaisePanel() {
-    state.raiseOpen = false;
-    if (el.raisePanel) el.raisePanel.classList.add("hidden");
-  }
-
-  function updateRaiseLabel() {
-    el.raiseValue.textContent = fmt(parseInt(el.raiseSlider.value, 10));
-  }
-
-  /* ===== 事件绑定 ===== */
-  function bindEvents() {
-    if (bound) return;
-    bound = true;
-
-    el.nextBtn.addEventListener("click", () => {
-      if (state.busy) return;
-      startHand();
-    });
-
-    el.foldBtn.addEventListener("click", () => resolveHuman({ type: "fold" }));
-    el.callBtn.addEventListener("click", () => {
-      const toCall = Math.max(0, state.currentBet - state.players[0].bet);
-      resolveHuman(toCall > 0 ? { type: "call" } : { type: "check" });
-    });
-    el.allinBtn.addEventListener("click", () => resolveHuman({ type: "allin" }));
-    el.raiseBtn.addEventListener("click", () => {
-      if (state.raiseOpen) closeRaisePanel();
-      else openRaisePanel();
-    });
-
-    el.raiseSlider.addEventListener("input", updateRaiseLabel);
-    el.raiseConfirm.addEventListener("click", () => {
-      const to = parseInt(el.raiseSlider.value, 10);
-      resolveHuman({ type: "raise", to });
-    });
-    el.raiseCancel.addEventListener("click", closeRaisePanel);
 
     el.raiseQuick.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-frac]");
+      const btn = e.target.closest("button");
       if (!btn) return;
+      const minTotal = Number(el.raiseSlider.min);
+      const maxTotal = Number(el.raiseSlider.max);
       const frac = btn.dataset.frac;
-      const { max } = raiseBounds();
-      const value = frac === "allin" ? max : suggestRaise(parseFloat(frac));
-      el.raiseSlider.value = String(value);
-      updateRaiseLabel();
-      if (sound) sound.playChip(40);
+      let target = minTotal;
+      if (frac === "allin") {
+        target = maxTotal;
+      } else {
+        const f = Number(frac);
+        target = Math.round((state.currentBet + state.pot * f) / 10) * 10;
+      }
+      target = Math.max(minTotal, Math.min(maxTotal, target));
+      el.raiseSlider.value = String(target);
+      el.raiseValue.textContent = formatMoney(target);
+    });
+
+    el.raiseCancel.addEventListener("click", hideRaisePanel);
+
+    el.raiseConfirm.addEventListener("click", () => {
+      const val = Number(el.raiseSlider.value);
+      applyAction(state.players[0], "raise", val);
     });
   }
 
-  function cacheEls() {
-    el = {
-      seatsLayer: document.getElementById("seats-layer"),
-      playerSeat: document.getElementById("player-seat"),
-      boardCards: document.getElementById("board-cards"),
-      potValue: document.getElementById("pot-value"),
-      message: document.getElementById("holdem-message"),
-      foldBtn: document.getElementById("hd-fold"),
-      callBtn: document.getElementById("hd-call"),
-      raiseBtn: document.getElementById("hd-raise"),
-      allinBtn: document.getElementById("hd-allin"),
-      nextBtn: document.getElementById("hd-next"),
-      turnHint: document.getElementById("hd-hint"),
-      raisePanel: document.getElementById("raise-panel"),
-      raiseSlider: document.getElementById("raise-slider"),
-      raiseValue: document.getElementById("raise-value"),
-      raiseQuick: document.getElementById("raise-quick"),
-      raiseConfirm: document.getElementById("raise-confirm"),
-      raiseCancel: document.getElementById("raise-cancel"),
-      hudHand: document.getElementById("hud-hand"),
-      hudPot: document.getElementById("hud-pot"),
-      hudCall: document.getElementById("hud-call"),
-    };
-  }
-
-  /* ===== 对外接口 ===== */
   function init() {
-    gen++;
-    sound = window.CasinoSound;
-    cacheEls();
     bindEvents();
-
-    if (el.seatsLayer) el.seatsLayer.innerHTML = "";
-    if (el.playerSeat) el.playerSeat.innerHTML = "";
-    if (el.boardCards) el.boardCards.innerHTML = "";
-
-    state = createState();
-    closeRaisePanel();
+    clearTimers();
+    hideRaisePanel();
+    el.seatsLayer.innerHTML = "";
+    el.boardCards.innerHTML = "";
+    el.playerSeat.innerHTML = "";
+    state = freshState();
     render();
   }
 
   function destroy() {
-    gen++;
-    abortPending();
-
-    if (state) {
-      if (state.pending) {
-        const pend = state.pending;
-        state.pending = null;
-        pend.resolve({ type: "abort" });
-      }
-      state.players.forEach((p) => clearTimeout(p.speechTimer));
+    clearTimers();
+    hideRaisePanel();
+    if (state && state.players) {
+      state.players.forEach((p) => clearTimeout(p.bubbleTimer));
     }
-
-    if (el.seatsLayer) el.seatsLayer.innerHTML = "";
-    if (el.playerSeat) el.playerSeat.innerHTML = "";
-    if (el.boardCards) el.boardCards.innerHTML = "";
-    if (el.potValue) el.potValue.textContent = "$0";
-    if (el.raisePanel) el.raisePanel.classList.add("hidden");
-    if (el.message) el.message.textContent = "点击「开始牌局」入座 · 盲注 $10 / $20";
-
-    state = createState();
+    el.seatsLayer.innerHTML = "";
+    el.boardCards.innerHTML = "";
+    el.playerSeat.innerHTML = "";
+    state = null;
   }
 
   function reset() {
-    destroy();
     init();
+    sound() && sound().playShuffle();
   }
 
-  window.HoldemGame = { init, reset, destroy };
+  window.HoldemGame = { init, destroy, reset };
 })();
