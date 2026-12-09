@@ -2341,3 +2341,865 @@ body {
     gap: 8px;
   }
 }
+
+/* =========================================================================
+   手机横屏（Landscape）适配层
+   -------------------------------------------------------------------------
+   本段为「纯追加」：不修改上方任何既有规则，桌面端与手机竖屏完全不受影响。
+   生效条件（三重与）：orientation: landscape + max-height: 500px + max-width: 1024px
+   → 桌面端（高度通常 > 500px）不进入；手机竖屏（orientation: portrait）不进入。
+   目标机型：iPhone 17 标准版横屏 874×402，
+             并兼容 Safari 地址栏未收起时约 340px 的可视高度。
+   所有尺寸使用 clamp() + dvh 等比缩放，340px ~ 500px 高度区间内均可一屏容纳。
+   ========================================================================= */
+@media (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
+  /* ---------- 0. 横屏尺寸令牌（全部随视口高度等比缩放） ---------- */
+  :root {
+    --ls-font-xs: clamp(0.46rem, 2.05dvh, 0.6rem);
+    --ls-font-s: clamp(0.52rem, 2.35dvh, 0.68rem);
+  }
+
+  /* ---------- 1. 零滚动条：html / body / .casino-app 锁死一屏 ---------- */
+  html,
+  body {
+    height: 100dvh;
+    min-height: 0;
+    max-height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+    background: #0b0d0f;
+  }
+
+  .casino-app {
+    height: 100dvh;
+    min-height: 0;
+    max-height: 100dvh;
+    overflow: hidden;
+    gap: clamp(2px, 0.8dvh, 6px);
+    /* 横屏下灵动岛在左右两侧、手势条在底部，逐边避让 */
+    padding-top: max(2px, env(safe-area-inset-top, 0px));
+    padding-right: max(8px, env(safe-area-inset-right, 0px));
+    padding-bottom: max(2px, env(safe-area-inset-bottom, 0px));
+    padding-left: max(8px, env(safe-area-inset-left, 0px));
+  }
+
+  /* ---------- 2. 顶栏：压缩为单行横向布局 ---------- */
+  .top-bar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: clamp(4px, 1vw, 12px);
+    padding: 2px 9px;
+    border-radius: 10px;
+  }
+
+  .brand {
+    flex: 0 1 auto;
+    min-width: 0;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .brand-suit {
+    font-size: clamp(0.78rem, 2.3dvh, 1rem);
+    line-height: 1;
+  }
+
+  .brand-title {
+    font-size: clamp(0.68rem, 2.4dvh, 0.86rem);
+    letter-spacing: 1px;
+    white-space: nowrap;
+  }
+
+  /* 副标题为纯装饰，横屏折叠 */
+  .brand-sub {
+    display: none;
+  }
+
+  .mode-switch {
+    order: 0;
+    flex: 0 0 auto;
+    width: auto;
+    padding: 1px;
+    gap: 2px;
+    border-radius: 9px;
+  }
+
+  .mode-btn {
+    flex: 0 0 auto;
+    padding: 2px 9px;
+    gap: 3px;
+    font-size: clamp(0.56rem, 2.05dvh, 0.72rem);
+    line-height: 1.15;
+    border-radius: 7px;
+  }
+
+  .mode-suit {
+    font-size: 0.85em;
+  }
+
+  .top-stats {
+    order: 0;
+    flex: 0 1 auto;
+    width: auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .stat-pill {
+    flex: 0 1 auto;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    padding: 0 8px;
+    border-radius: 8px;
+    white-space: nowrap;
+  }
+
+  .stat-label {
+    font-size: var(--ls-font-xs);
+    letter-spacing: 0;
+  }
+
+  .stat-value {
+    font-size: clamp(0.64rem, 2.25dvh, 0.82rem);
+    line-height: 1.15;
+  }
+
+  .icon-btn {
+    flex: 0 0 auto;
+    padding: 2px 9px;
+    gap: 3px;
+    font-size: clamp(0.54rem, 1.95dvh, 0.7rem);
+    border-radius: 8px;
+  }
+
+  /* 音效按钮只留图标，给单行顶栏省出宽度 */
+  .top-stats .icon-btn #sound-text {
+    display: none;
+  }
+
+  .toast-banner {
+    top: calc(env(safe-area-inset-top, 0px) + 38px);
+    font-size: clamp(0.56rem, 1.7dvh, 0.74rem);
+    padding: 4px 12px;
+  }
+
+  /* ---------- 3. 主区：牌桌吃满中间剩余高度 ---------- */
+  .table-wrapper {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .game-view.active {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* =====================  21 点  ===================== */
+  .casino-table {
+    --card-w: clamp(38px, 11.8dvh, 60px);
+    --card-h: clamp(54px, 17.1dvh, 86px);
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 2px 12px 4px;
+    gap: 2px;
+    border-width: 5px;
+    border-radius: 16px 16px 44px 44px;
+  }
+
+  .casino-table .table-gold-trim {
+    inset: 5px;
+    border-radius: 11px 11px 38px 38px;
+  }
+
+  .shoe-container {
+    top: 4px;
+    right: 10px;
+    gap: 2px;
+    transform: scale(0.56);
+    transform-origin: top right;
+  }
+
+  .dealer-zone {
+    width: 100%;
+    padding: 0 4px 2px;
+    gap: 2px;
+  }
+
+  .player-zone {
+    width: 100%;
+    padding: 2px 4px 0;
+    gap: 2px;
+  }
+
+  .zone-title {
+    font-size: clamp(0.4rem, 1.25dvh, 0.54rem);
+    letter-spacing: 1px;
+  }
+
+  .score-badge {
+    min-width: 30px;
+    padding: 0 7px;
+    font-size: clamp(0.5rem, 1.6dvh, 0.7rem);
+  }
+
+  .cards-row {
+    min-height: 0;
+    gap: 6px;
+  }
+
+  .table-center-arc {
+    gap: 1px;
+  }
+
+  .felt-inscription {
+    display: none;
+  }
+
+  .round-message {
+    min-height: 0;
+    padding: 1px 12px;
+    font-size: clamp(0.54rem, 1.7dvh, 0.74rem);
+    max-width: 92%;
+  }
+
+  .player-hands-container {
+    min-height: 0;
+    gap: 10px;
+  }
+
+  .hand-box {
+    padding: 1px 4px;
+    gap: 2px;
+  }
+
+  .hand-meta {
+    gap: 4px;
+  }
+
+  .hand-bet-tag,
+  .hand-result-badge {
+    padding: 0 6px;
+    font-size: clamp(0.46rem, 1.4dvh, 0.6rem);
+  }
+
+  /* 下注区：压成矮扁形态，不占纵向空间 */
+  .betting-zone {
+    gap: 0;
+  }
+
+  .bet-circle {
+    width: clamp(76px, 19.5dvh, 106px);
+    height: clamp(42px, 12dvh, 60px);
+    padding: 2px;
+  }
+
+  .bet-circle-inner {
+    gap: 0;
+  }
+
+  /* 下注区文字标签为装饰，横屏折叠以给筹码让位 */
+  .bet-zone-label {
+    display: none;
+  }
+
+  .bet-chips-stack {
+    min-height: 0;
+    gap: 2px;
+    max-width: 86px;
+  }
+
+  .placed-chip {
+    width: clamp(12px, 3.5dvh, 17px);
+    height: clamp(12px, 3.5dvh, 17px);
+    font-size: 0.36rem;
+    border-width: 1.5px;
+  }
+
+  .bet-amount-display {
+    font-size: clamp(0.54rem, 1.7dvh, 0.72rem);
+  }
+
+  .bet-hint {
+    display: none;
+  }
+
+  /* =====================  德州扑克  ===================== */
+  .holdem-table,
+  .holdem-table.table-6 {
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
+    padding: 0;
+    border-width: clamp(3px, 1.1dvh, 5px);
+    border-radius: clamp(14px, 4dvh, 26px);
+    /* 牌面尺寸令牌：全部随视口高度等比缩放 */
+    --seat-card-w: clamp(22px, 7.4dvh, 34px);
+    --seat-card-h: clamp(32px, 10.8dvh, 50px);
+    --board-card-w: clamp(23px, 7.9dvh, 37px);
+    --board-card-h: clamp(34px, 11.4dvh, 54px);
+    --pl-card-w: clamp(27px, 8.6dvh, 41px);
+    --pl-card-h: clamp(40px, 12.4dvh, 60px);
+  }
+
+  .holdem-table .table-gold-trim {
+    inset: 6px;
+    border-radius: clamp(9px, 3.2dvh, 20px);
+  }
+
+  /* 装饰性元素全部折叠 */
+  .holdem-inscription,
+  .holdem-deck,
+  .holdem-table.table-6 .holdem-deck,
+  .hud-hint {
+    display: none;
+  }
+
+  /* ---------- 4.1 AI 座位：紧凑化 ---------- */
+  .seats-layer .seat {
+    width: clamp(88px, 13vw, 126px);
+    padding: 2px 4px;
+    gap: 1px;
+    border-width: 1px;
+    border-radius: 10px;
+  }
+
+  .seats-layer .seat-top {
+    gap: 4px;
+    justify-content: center;
+  }
+
+  .seats-layer .seat-avatar {
+    width: clamp(17px, 4.5dvh, 26px);
+    height: clamp(17px, 4.5dvh, 26px);
+    flex: 0 0 clamp(17px, 4.5dvh, 26px);
+    font-size: clamp(0.56rem, 1.75dvh, 0.85rem);
+  }
+
+  .seats-layer .seat-name {
+    font-size: var(--ls-font-xs);
+    max-width: 62px;
+  }
+
+  .seats-layer .seat-chips {
+    font-size: var(--ls-font-xs);
+  }
+
+  .seats-layer .seat-cards {
+    min-height: 0;
+    gap: 2px;
+  }
+
+  .seats-layer .seat-meta {
+    min-height: 0;
+    gap: 3px;
+  }
+
+  .seats-layer .seat-action,
+  .seats-layer .seat-bet {
+    font-size: var(--ls-font-xs);
+  }
+
+  .seats-layer .seat-bet {
+    padding: 0 5px;
+  }
+
+  .seat-handname {
+    font-size: var(--ls-font-xs);
+    padding: 0 6px;
+  }
+
+  /* 未显示的牌型标签不占位，避免撑高座位 */
+  .seat-handname:not(.show) {
+    display: none;
+  }
+
+  .dealer-chip {
+    top: -4px;
+    left: -4px;
+    width: 13px;
+    height: 13px;
+    font-size: 0.42rem;
+  }
+
+  /* 横向座位：庄家按钮移到整行左侧，避免压住头像 */
+  .holdem-table:not(.table-6) .seat-pos-2 .dealer-chip,
+  .holdem-table.table-6 .seat-pos-3 .dealer-chip,
+  .player-seat-wrap .seat .dealer-chip {
+    top: 50%;
+    left: -18px;
+    width: 14px;
+    height: 14px;
+    font-size: 0.44rem;
+    transform: translateY(-50%);
+  }
+
+  /* 座位牌面尺寸 */
+  .holdem-table .card-slot,
+  .holdem-table.table-6 .seats-layer .card-slot {
+    width: var(--seat-card-w);
+    height: var(--seat-card-h);
+  }
+
+  .holdem-table .card-front {
+    padding: 2px 3px;
+  }
+
+  .holdem-table .card-rank {
+    font-size: clamp(0.46rem, 2.3dvh, 0.68rem);
+  }
+
+  .holdem-table .card-suit-small {
+    font-size: clamp(0.4rem, 1.85dvh, 0.56rem);
+  }
+
+  .holdem-table .card-center-suit {
+    font-size: clamp(0.7rem, 3.1dvh, 1.05rem);
+  }
+
+  .holdem-table .card-back-emblem {
+    width: 14px;
+    height: 14px;
+    font-size: 0.46rem;
+  }
+
+  .holdem-table .card-inner,
+  .holdem-table .card-face {
+    border-radius: 5px;
+  }
+
+  /* ---------- 4.2 4 人局座位坐标：左中 / 正上 / 右中 ---------- */
+  .holdem-table .seat-pos-1 {
+    top: 50%;
+    left: 2px;
+    right: auto;
+    transform: translateY(-50%);
+  }
+
+  .holdem-table .seat-pos-2 {
+    top: 2px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+  }
+
+  .holdem-table .seat-pos-3 {
+    top: 50%;
+    right: 2px;
+    left: auto;
+    transform: translateY(-50%);
+  }
+
+  /* ---------- 4.3 横向紧凑网格：玩家底部座位 + 顶部正中 AI 座位 ---------- */
+  .holdem-table:not(.table-6) .seat-pos-2,
+  .player-seat-wrap .seat {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    max-width: 94%;
+    padding: 2px 8px;
+    gap: clamp(4px, 1.3dvh, 10px);
+    border-radius: 10px;
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-top,
+  .player-seat-wrap .seat .seat-top {
+    flex: 0 0 auto;
+    width: auto;
+    gap: 4px;
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-info,
+  .player-seat-wrap .seat .seat-info {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 5px;
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-name,
+  .player-seat-wrap .seat .seat-name {
+    font-size: var(--ls-font-s);
+    max-width: 70px;
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-chips,
+  .player-seat-wrap .seat .seat-chips {
+    font-size: var(--ls-font-s);
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-avatar,
+  .player-seat-wrap .seat .seat-avatar {
+    width: clamp(17px, 4.5dvh, 26px);
+    height: clamp(17px, 4.5dvh, 26px);
+    flex: 0 0 clamp(17px, 4.5dvh, 26px);
+    font-size: clamp(0.56rem, 1.75dvh, 0.85rem);
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-cards,
+  .player-seat-wrap .seat .seat-cards {
+    flex: 0 0 auto;
+    min-height: 0;
+    gap: 3px;
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .seat-meta,
+  .player-seat-wrap .seat .seat-meta {
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+  }
+
+  .player-seat-wrap {
+    bottom: 2px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: auto;
+    max-width: 94%;
+  }
+
+  .player-seat-wrap .card-slot {
+    width: var(--pl-card-w);
+    height: var(--pl-card-h);
+  }
+
+  .player-seat-wrap .card-rank {
+    font-size: clamp(0.5rem, 2.5dvh, 0.74rem);
+  }
+
+  .player-seat-wrap .card-suit-small {
+    font-size: clamp(0.44rem, 2dvh, 0.62rem);
+  }
+
+  .player-seat-wrap .card-center-suit {
+    font-size: clamp(0.78rem, 3.5dvh, 1.15rem);
+  }
+
+  /* ---------- 4.4 6 人局：环形重排，顶部三席 + 左右下角 + 底部玩家 ---------- */
+  .holdem-table.table-6 .seats-layer .seat {
+    width: clamp(86px, 12.5vw, 120px);
+    padding: 2px 4px;
+    gap: 1px;
+  }
+
+  .holdem-table.table-6 .seats-layer .seat-avatar {
+    width: clamp(16px, 4.2dvh, 24px);
+    height: clamp(16px, 4.2dvh, 24px);
+    flex: 0 0 clamp(16px, 4.2dvh, 24px);
+    font-size: clamp(0.52rem, 1.6dvh, 0.8rem);
+  }
+
+  .holdem-table.table-6 .seats-layer .seat-name,
+  .holdem-table.table-6 .seats-layer .seat-chips {
+    font-size: var(--ls-font-xs);
+  }
+
+  .holdem-table.table-6 .seats-layer .seat-name {
+    max-width: 58px;
+  }
+
+  .holdem-table.table-6 .seats-layer .seat-cards {
+    min-height: 0;
+    gap: 2px;
+  }
+
+  .holdem-table.table-6 .seat-pos-1 {
+    top: auto;
+    bottom: 15%;
+    left: 2px;
+    right: auto;
+    transform: none;
+  }
+
+  .holdem-table.table-6 .seat-pos-2 {
+    top: 2px;
+    left: 4px;
+    right: auto;
+    transform: none;
+    flex-direction: column;
+    width: clamp(86px, 12.5vw, 120px);
+  }
+
+  /* 6 人桌顶部正中：横向网格 */
+  .holdem-table.table-6 .seat-pos-3 {
+    top: 2px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    max-width: 46%;
+    padding: 2px 8px;
+    gap: clamp(4px, 1.3dvh, 10px);
+  }
+
+  .holdem-table.table-6 .seat-pos-4 {
+    top: 2px;
+    right: 4px;
+    left: auto;
+    transform: none;
+    flex-direction: column;
+    width: clamp(86px, 12.5vw, 120px);
+  }
+
+  .holdem-table.table-6 .seat-pos-5 {
+    top: auto;
+    bottom: 15%;
+    right: 2px;
+    left: auto;
+    transform: none;
+  }
+
+  .holdem-table.table-6 .seat-pos-3 .seat-top {
+    flex: 0 0 auto;
+    width: auto;
+    gap: 4px;
+  }
+
+  .holdem-table.table-6 .seat-pos-3 .seat-info {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 5px;
+  }
+
+  .holdem-table.table-6 .seat-pos-3 .seat-cards {
+    flex: 0 0 auto;
+    min-height: 0;
+    gap: 3px;
+  }
+
+  .holdem-table.table-6 .seat-pos-3 .seat-meta {
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+  }
+
+  /* ---------- 4.5 中央公共牌区 / 底池 / 台词 ---------- */
+  .holdem-center {
+    top: 50%;
+    left: 50%;
+    gap: clamp(2px, 0.7dvh, 6px);
+    width: max-content;
+    max-width: 60%;
+  }
+
+  .pot-pill {
+    padding: 1px 10px;
+    gap: 6px;
+  }
+
+  .pot-label {
+    font-size: clamp(0.4rem, 1.2dvh, 0.54rem);
+    letter-spacing: 0.6px;
+  }
+
+  .pot-value {
+    font-size: clamp(0.56rem, 1.8dvh, 0.8rem);
+  }
+
+  .board-cards {
+    min-height: 0;
+    gap: clamp(3px, 0.9vw, 7px);
+  }
+
+  .board-cards .card-slot {
+    width: var(--board-card-w);
+    height: var(--board-card-h);
+  }
+
+  .holdem-message {
+    min-height: 0;
+    max-width: 100%;
+    padding: 1px 12px;
+    font-size: clamp(0.48rem, 1.55dvh, 0.68rem);
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .speech-bubble {
+    max-width: clamp(108px, 24vw, 168px);
+    padding: 3px 7px;
+    font-size: clamp(0.46rem, 1.4dvh, 0.62rem);
+    line-height: 1.3;
+    border-radius: 9px;
+  }
+
+  .player-seat-wrap .speech-bubble {
+    max-width: clamp(130px, 30vw, 200px);
+  }
+
+  /* 气泡完全外移出座位盒，避免遮挡头像 / 牌面 */
+  .holdem-table .seat-pos-1 .speech-bubble,
+  .holdem-table .seat-pos-3 .speech-bubble,
+  .holdem-table.table-6 .seat-pos-1 .speech-bubble,
+  .holdem-table.table-6 .seat-pos-5 .speech-bubble,
+  .player-seat-wrap .speech-bubble {
+    bottom: calc(100% + 2px);
+  }
+
+  .holdem-table:not(.table-6) .seat-pos-2 .speech-bubble,
+  .holdem-table.table-6 .seat-pos-2 .speech-bubble,
+  .holdem-table.table-6 .seat-pos-3 .speech-bubble,
+  .holdem-table.table-6 .seat-pos-4 .speech-bubble {
+    top: calc(100% + 2px);
+  }
+
+  /* ---------- 5. 底栏：单行横向布局 ---------- */
+  .controls-bar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: clamp(6px, 1.4vw, 14px);
+    padding: 2px 10px;
+    border-radius: 12px;
+  }
+
+  .game-controls {
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: clamp(6px, 1.4vw, 16px);
+  }
+
+  .chip-rack {
+    flex: 0 0 auto;
+    gap: clamp(5px, 1.2vw, 12px);
+  }
+
+  .casino-chip {
+    width: clamp(26px, 7.6dvh, 42px);
+    height: clamp(26px, 7.6dvh, 42px);
+    border-width: 3px;
+  }
+
+  .chip-inner {
+    width: 70%;
+    height: 70%;
+    font-size: clamp(0.36rem, 1.05dvh, 0.52rem);
+    border-width: 1px;
+  }
+
+  .action-buttons {
+    flex: 1 1 auto;
+    min-width: 0;
+    justify-content: flex-end;
+  }
+
+  .btn-group {
+    flex-wrap: nowrap;
+    gap: clamp(5px, 1vw, 10px);
+  }
+
+  .action-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 4px 10px;
+    font-size: clamp(0.56rem, 2dvh, 0.74rem);
+    letter-spacing: 0;
+    border-radius: 9px;
+    white-space: nowrap;
+  }
+
+  /* 德州底栏：HUD 与按钮组各占一行内的左右两段 */
+  .holdem-controls {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: clamp(6px, 1.2vw, 14px);
+  }
+
+  .holdem-hud {
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: clamp(6px, 1.6vw, 16px);
+    min-width: 0;
+  }
+
+  .hud-item {
+    flex: 0 0 auto;
+    flex-direction: row;
+    align-items: baseline;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .hud-label {
+    font-size: var(--ls-font-xs);
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+
+  .hud-value {
+    font-size: clamp(0.56rem, 2dvh, 0.72rem);
+    white-space: nowrap;
+  }
+
+  .holdem-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    gap: clamp(4px, 0.9vw, 9px);
+  }
+
+  .holdem-actions .action-btn {
+    flex: 0 1 auto;
+    padding: 4px 9px;
+    font-size: clamp(0.52rem, 1.85dvh, 0.68rem);
+    white-space: nowrap;
+  }
+
+  /* ---------- 6. 加注面板：底栏上方弹出，不超出屏幕 ---------- */
+  .raise-panel {
+    right: 8px;
+    left: auto;
+    bottom: calc(100% + 6px);
+    width: min(300px, 46vw);
+    padding: 8px 10px;
+    gap: 6px;
+    border-radius: 12px;
+  }
+
+  .raise-head {
+    font-size: var(--ls-font-s);
+  }
+
+  .raise-head strong {
+    font-size: clamp(0.72rem, 2.2dvh, 1rem);
+  }
+
+  .raise-slider {
+    height: 14px;
+  }
+
+  .raise-quick {
+    gap: 5px;
+  }
+
+  .raise-quick button {
+    padding: 3px 2px;
+    font-size: clamp(0.44rem, 1.35dvh, 0.6rem);
+    border-radius: 7px;
+  }
+
+  .raise-actions {
+    gap: 6px;
+  }
+
+  .raise-actions .action-btn {
+    padding: 4px 12px;
+    font-size: clamp(0.48rem, 1.45dvh, 0.66rem);
+  }
+}
