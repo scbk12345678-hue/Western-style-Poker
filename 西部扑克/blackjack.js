@@ -208,26 +208,34 @@
     return slot;
   }
 
-  /** 让已渲染的牌位从牌靴位置飞入（已放缓发牌节奏） */
+  /** 让已渲染的牌位从牌靴位置飞入（牌靴隐藏时退化为原地入场动画） */
   async function animateSlot(slot) {
-    if (!slot || !el.shoeOrigin) return;
+    if (!slot) return;
     const cardRect = slot.getBoundingClientRect();
-    const shoeRect = el.shoeOrigin.getBoundingClientRect();
-    const dx = shoeRect.left + shoeRect.width / 2 - (cardRect.left + cardRect.width / 2);
-    const dy = shoeRect.top + shoeRect.height / 2 - (cardRect.top + cardRect.height / 2);
+    const shoeRect = el.shoeOrigin ? el.shoeOrigin.getBoundingClientRect() : null;
 
-    slot.style.setProperty("--deal-x", `${dx}px`);
-    slot.style.setProperty("--deal-y", `${dy}px`);
-    slot.classList.add("dealing-init");
+    if (cardRect.width > 0 && shoeRect && shoeRect.width > 0) {
+      const dx = shoeRect.left + shoeRect.width / 2 - (cardRect.left + cardRect.width / 2);
+      const dy = shoeRect.top + shoeRect.height / 2 - (cardRect.top + cardRect.height / 2);
 
-    void slot.offsetWidth;
-    sound.playCardSlide();
+      slot.style.setProperty("--deal-x", `${dx}px`);
+      slot.style.setProperty("--deal-y", `${dy}px`);
+      slot.classList.add("dealing-init");
 
-    slot.classList.remove("dealing-init");
-    slot.classList.add("dealing-animate");
+      void slot.offsetWidth;
+      sound.playCardSlide();
 
-    await sleep(540);
-    slot.classList.remove("dealing-animate");
+      slot.classList.remove("dealing-init");
+      slot.classList.add("dealing-animate");
+
+      await sleep(540);
+      slot.classList.remove("dealing-animate");
+    } else {
+      sound.playCardSlide();
+      slot.classList.add("card-enter");
+      await sleep(380);
+      slot.classList.remove("card-enter");
+    }
   }
 
   /* ===== UI 渲染 ===== */

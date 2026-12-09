@@ -1939,28 +1939,28 @@ body {
    ========================================================= */
 @media (max-width: 640px) {
   /* ---------- 1. 锁死单屏容器 ---------- */
-  /* 统一使用 100dvh（含底部安全区的真实可视高度）作为唯一高度来源。
-     不再混用 height: 100%（iOS 主屏全屏下不含安全区，会覆盖 bottom: 0
-     并在 .controls-bar 下方露出 34px 黑边），也不再使用 fixed + inset: 0。
-     .casino-app 改为普通文档流内的相对定位容器，直接占据 100dvh。 */
+  /* 使用 position: fixed; inset: 0 配合 width/height: auto，让容器直接由 top: 0 / bottom: 0
+     贴合真实物理屏幕上下边缘（含底部安全区），不再使用会动态缩水且可能漏出底部安全区的
+     100dvh，也不使用 height: 100% 覆盖 bottom: 0。 */
   html,
   body {
     width: 100%;
-    height: 100dvh;
+    height: 100%;
     min-height: 0;
-    max-height: 100dvh;
+    max-height: none;
     overflow: hidden;
     overscroll-behavior: none;
     background: #0b0d0f;
   }
 
   .casino-app {
-    position: relative;
-    inset: auto;
-    width: 100%;
-    height: 100dvh;
+    position: fixed;
+    inset: 0;
+    width: auto;
+    height: auto;
+    max-width: none;
     min-height: 0;
-    max-height: 100dvh;
+    max-height: none;
     overflow: hidden;
     gap: 6px;
     padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
@@ -2061,10 +2061,12 @@ body {
   /* ---------- 3. 牌桌弹性吃满剩余高度 ---------- */
   .table-wrapper {
     min-height: 0;
+    overflow: hidden;
   }
 
   .game-view.active {
     min-height: 0;
+    overflow: hidden;
   }
 
   .casino-table {
@@ -2377,27 +2379,28 @@ body {
   }
 
   /* ---------- 1. 零滚动条：html / body / .casino-app 锁死一屏 ---------- */
-  /* 外层高度统一用 100dvh：始终等于当前真实可视高度（含底部安全区），
-     height: 100% 在 iOS 主屏全屏下会按不含安全区的高度计算并覆盖 bottom: 0，
-     导致 .controls-bar 下方出现约 34px 黑色空隙，故这里不再使用 100%/fixed+inset。 */
+  /* 与竖屏一致：使用 position: fixed; inset: 0 配合 width/height: auto 贴合全屏，
+     避免 100dvh 随 Safari 工具栏动画逐帧变化或漏出底部安全区黑边，
+     也避免 height: 100% 覆盖 bottom: 0。 */
   html,
   body {
     width: 100%;
-    height: 100dvh;
+    height: 100%;
     min-height: 0;
-    max-height: 100dvh;
+    max-height: none;
     overflow: hidden;
     overscroll-behavior: none;
     background: #0b0d0f;
   }
 
   .casino-app {
-    position: relative;
-    inset: auto;
-    width: 100%;
-    height: 100dvh;
+    position: fixed;
+    inset: 0;
+    width: auto;
+    height: auto;
+    max-width: none;
     min-height: 0;
-    max-height: 100dvh;
+    max-height: none;
     overflow: hidden;
     gap: clamp(2px, calc(var(--app-height, 100svh) * 0.008), 6px);
     /* 横屏下灵动岛在左右两侧、手势条在底部，逐边避让 */
@@ -3237,32 +3240,22 @@ body {
 }
 
 /* =========================================================================
-   iOS Safari「下半屏闪烁」修复层（合成隔离）
+   iOS Safari「下半屏闪烁」修复层（层叠隔离）
    -------------------------------------------------------------------------
    作用范围严格限定为手机，桌面端与平板不进入任何一条规则：
      竖屏 @media (max-width: 640px)
      横屏 @media (orientation: landscape) and (max-height: 500px) and (max-width: 1024px)
 
-   高度问题已在上方媒体查询里统一为 --app-height（见 <head> 内联脚本）。
-   本层负责第二类诱因：合成层不稳定。
-   iOS WebKit 在卡牌飞入 / 3D 翻转（preserve-3d）/ 大圆角 overflow:hidden 容器
-   重绘时，会把相邻区域的瓦片一起作废重栅格化；贴底的 .controls-bar 正好在
-   牌桌下缘旁边，于是跟着一起闪。给底栏单独一块合成层即可切断这种连带关系。
-
-   注意：这里对 .controls-bar 只用 contain: layout，不加 paint。
-   因为加注面板（.raise-panel）是从底栏向上弹出的，paint 会把面板裁掉。
+   外层容器已改为 position: fixed; inset: 0（height: auto），避免 100dvh 跳变露出底黑边。
+   本层仅负责建立清晰的层叠上下文，不再对底栏/顶栏强行加 translateZ(0) 或 contain: layout，
+   避免 WebKit 在 3D 卡牌重绘时对负边距底栏的 GPU 瓦片进行裁剪/失效而闪现底黑边。
    ========================================================================= */
 @media (max-width: 640px), (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
-  /* ---------- 1. 底栏：独立合成层 + 独立布局上下文，层级高于座位、低于 Toast ---------- */
+  /* ---------- 1. 底栏：独立层叠上下文，层级高于牌桌、低于 Toast ---------- */
   .controls-bar {
     z-index: 50;
-    -webkit-transform: translateZ(0);
-    transform: translateZ(0);
-    -webkit-backface-visibility: hidden;
-    backface-visibility: hidden;
-    contain: layout;
     isolation: isolate;
-    /* 内边距不参与过渡：工具栏展开/收起时 env() 若变化，瞬间到位而不是逐帧插值 */
+    /* 内边距不参与过渡：工具栏状态切换时 env() 若变化，瞬间到位而不是逐帧插值 */
     transition: none;
   }
 
@@ -3273,35 +3266,13 @@ body {
     isolation: isolate;
   }
 
-  /* ---------- 3. 底栏内部区块：各自独立格式化上下文，互不牵连重排 ---------- */
-  .chip-rack,
-  .action-buttons,
-  .btn-group,
-  .holdem-hud,
-  .holdem-actions {
-    contain: layout;
-    -webkit-backface-visibility: hidden;
-    backface-visibility: hidden;
-  }
-
-  /* ---------- 4. 加注面板：保留浮层层级与触摸响应，不额外创建 3D 合成层 ---------- */
+  /* ---------- 3. 加注面板：保留浮层层级与触摸响应 ---------- */
   .raise-panel {
     z-index: 40;
     pointer-events: auto;
-    -webkit-backface-visibility: hidden;
-    backface-visibility: hidden;
   }
 
-  /* ---------- 5. 顶栏同样处理，避免上下两端的合成层来回争夺 ---------- */
-  .top-bar {
-    -webkit-transform: translateZ(0);
-    transform: translateZ(0);
-    -webkit-backface-visibility: hidden;
-    backface-visibility: hidden;
-    contain: layout;
-  }
-
-  /* ---------- 6. 首帧占位：底栏在 JS 初始化前后高度一致 ----------
+  /* ---------- 4. 首帧占位：底栏在 JS 初始化前后高度一致 ----------
      两个 .game-controls 里始终只有一个可见（另一个带 .hidden 为 display:none），
      这里显式保证隐藏的那个完全不参与布局，杜绝加载瞬间出现「双控制栏」把底栏顶高一截。 */
   .game-controls.hidden {
