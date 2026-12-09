@@ -1939,11 +1939,17 @@ body {
    ========================================================= */
 @media (max-width: 640px) {
   /* ---------- 1. 锁死单屏容器 ---------- */
+  /* 高度只认一个来源：--app-height（<head> 内联脚本按 innerHeight 写入，带静默期防抖）。
+     原先混用 height:100vh（大视口）+ min-height:-webkit-fill-available（初始包含块）
+     + max-height:calc(var(--app-height, 100svh) * 1)（随 Safari 工具栏动画逐帧变化），三者互相拉扯，
+     贴底的 .controls-bar 会被反复重排 → 首屏下半屏一阵闪烁。
+     第一行 100vh 是给不支持 var() / svh 的老浏览器留的兜底，行为与修改前一致。 */
   html,
   body {
     height: 100vh;
-    min-height: -webkit-fill-available;
-    max-height: 100dvh;
+    height: var(--app-height, 100svh);
+    min-height: 0;
+    max-height: var(--app-height, 100svh);
     overflow: hidden;
     overscroll-behavior: none;
     background: #0b0d0f;
@@ -1951,8 +1957,9 @@ body {
 
   .casino-app {
     height: 100vh;
-    min-height: -webkit-fill-available;
-    max-height: 100dvh;
+    height: var(--app-height, 100svh);
+    min-height: 0;
+    max-height: var(--app-height, 100svh);
     overflow: hidden;
     gap: 6px;
     padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
@@ -2350,32 +2357,38 @@ body {
    → 桌面端（高度通常 > 500px）不进入；手机竖屏（orientation: portrait）不进入。
    目标机型：iPhone 17 标准版横屏 874×402，
              并兼容 Safari 地址栏未收起时约 340px 的可视高度。
-   所有尺寸使用 clamp() + dvh 等比缩放，340px ~ 500px 高度区间内均可一屏容纳。
+   所有尺寸使用 clamp() + calc(var(--app-height) * 比例) 等比缩放，
+   340px ~ 500px 高度区间内均可一屏容纳。
+   注意：这里刻意不用 dvh —— dvh 随 Safari 工具栏动画逐帧变化，
+   会让整套尺寸每帧重算、底部区域反复重排（闪烁诱因之一）。
+   --app-height 是像素值，只在视口稳定后提交一次，不会抖动。
    ========================================================================= */
 @media (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
   /* ---------- 0. 横屏尺寸令牌（全部随视口高度等比缩放） ---------- */
   :root {
-    --ls-font-xs: clamp(0.46rem, 2.05dvh, 0.6rem);
-    --ls-font-s: clamp(0.52rem, 2.35dvh, 0.68rem);
+    --ls-font-xs: clamp(0.46rem, calc(var(--app-height, 100svh) * 0.0205), 0.6rem);
+    --ls-font-s: clamp(0.52rem, calc(var(--app-height, 100svh) * 0.0235), 0.68rem);
   }
 
   /* ---------- 1. 零滚动条：html / body / .casino-app 锁死一屏 ---------- */
   html,
   body {
-    height: 100dvh;
+    height: 100vh;
+    height: var(--app-height, 100svh);
     min-height: 0;
-    max-height: 100dvh;
+    max-height: var(--app-height, 100svh);
     overflow: hidden;
     overscroll-behavior: none;
     background: #0b0d0f;
   }
 
   .casino-app {
-    height: 100dvh;
+    height: 100vh;
+    height: var(--app-height, 100svh);
     min-height: 0;
-    max-height: 100dvh;
+    max-height: var(--app-height, 100svh);
     overflow: hidden;
-    gap: clamp(2px, 0.8dvh, 6px);
+    gap: clamp(2px, calc(var(--app-height, 100svh) * 0.008), 6px);
     /* 横屏下灵动岛在左右两侧、手势条在底部，逐边避让 */
     padding-top: max(2px, env(safe-area-inset-top, 0px));
     padding-right: max(8px, env(safe-area-inset-right, 0px));
@@ -2402,12 +2415,12 @@ body {
   }
 
   .brand-suit {
-    font-size: clamp(0.78rem, 2.3dvh, 1rem);
+    font-size: clamp(0.78rem, calc(var(--app-height, 100svh) * 0.023), 1rem);
     line-height: 1;
   }
 
   .brand-title {
-    font-size: clamp(0.68rem, 2.4dvh, 0.86rem);
+    font-size: clamp(0.68rem, calc(var(--app-height, 100svh) * 0.024), 0.86rem);
     letter-spacing: 1px;
     white-space: nowrap;
   }
@@ -2430,7 +2443,7 @@ body {
     flex: 0 0 auto;
     padding: 2px 9px;
     gap: 3px;
-    font-size: clamp(0.56rem, 2.05dvh, 0.72rem);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.0205), 0.72rem);
     line-height: 1.15;
     border-radius: 7px;
   }
@@ -2466,7 +2479,7 @@ body {
   }
 
   .stat-value {
-    font-size: clamp(0.64rem, 2.25dvh, 0.82rem);
+    font-size: clamp(0.64rem, calc(var(--app-height, 100svh) * 0.0225), 0.82rem);
     line-height: 1.15;
   }
 
@@ -2474,7 +2487,7 @@ body {
     flex: 0 0 auto;
     padding: 2px 9px;
     gap: 3px;
-    font-size: clamp(0.54rem, 1.95dvh, 0.7rem);
+    font-size: clamp(0.54rem, calc(var(--app-height, 100svh) * 0.0195), 0.7rem);
     border-radius: 8px;
   }
 
@@ -2485,7 +2498,7 @@ body {
 
   .toast-banner {
     top: calc(env(safe-area-inset-top, 0px) + 38px);
-    font-size: clamp(0.56rem, 1.7dvh, 0.74rem);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.017), 0.74rem);
     padding: 4px 12px;
   }
 
@@ -2504,8 +2517,8 @@ body {
 
   /* =====================  21 点  ===================== */
   .casino-table {
-    --card-w: clamp(38px, 11.8dvh, 60px);
-    --card-h: clamp(54px, 17.1dvh, 86px);
+    --card-w: clamp(38px, calc(var(--app-height, 100svh) * 0.118), 60px);
+    --card-h: clamp(54px, calc(var(--app-height, 100svh) * 0.171), 86px);
     flex: 1 1 auto;
     min-height: 0;
     padding: 2px 12px 4px;
@@ -2540,14 +2553,14 @@ body {
   }
 
   .zone-title {
-    font-size: clamp(0.4rem, 1.25dvh, 0.54rem);
+    font-size: clamp(0.4rem, calc(var(--app-height, 100svh) * 0.0125), 0.54rem);
     letter-spacing: 1px;
   }
 
   .score-badge {
     min-width: 30px;
     padding: 0 7px;
-    font-size: clamp(0.5rem, 1.6dvh, 0.7rem);
+    font-size: clamp(0.5rem, calc(var(--app-height, 100svh) * 0.016), 0.7rem);
   }
 
   .cards-row {
@@ -2566,7 +2579,7 @@ body {
   .round-message {
     min-height: 0;
     padding: 1px 12px;
-    font-size: clamp(0.54rem, 1.7dvh, 0.74rem);
+    font-size: clamp(0.54rem, calc(var(--app-height, 100svh) * 0.017), 0.74rem);
     max-width: 92%;
   }
 
@@ -2587,7 +2600,7 @@ body {
   .hand-bet-tag,
   .hand-result-badge {
     padding: 0 6px;
-    font-size: clamp(0.46rem, 1.4dvh, 0.6rem);
+    font-size: clamp(0.46rem, calc(var(--app-height, 100svh) * 0.014), 0.6rem);
   }
 
   /* 下注区：压成矮扁形态，不占纵向空间 */
@@ -2596,8 +2609,8 @@ body {
   }
 
   .bet-circle {
-    width: clamp(76px, 19.5dvh, 106px);
-    height: clamp(42px, 12dvh, 60px);
+    width: clamp(76px, calc(var(--app-height, 100svh) * 0.195), 106px);
+    height: clamp(42px, calc(var(--app-height, 100svh) * 0.12), 60px);
     padding: 2px;
   }
 
@@ -2617,14 +2630,14 @@ body {
   }
 
   .placed-chip {
-    width: clamp(12px, 3.5dvh, 17px);
-    height: clamp(12px, 3.5dvh, 17px);
+    width: clamp(12px, calc(var(--app-height, 100svh) * 0.035), 17px);
+    height: clamp(12px, calc(var(--app-height, 100svh) * 0.035), 17px);
     font-size: 0.36rem;
     border-width: 1.5px;
   }
 
   .bet-amount-display {
-    font-size: clamp(0.54rem, 1.7dvh, 0.72rem);
+    font-size: clamp(0.54rem, calc(var(--app-height, 100svh) * 0.017), 0.72rem);
   }
 
   .bet-hint {
@@ -2638,20 +2651,20 @@ body {
     min-height: 0;
     height: auto;
     padding: 0;
-    border-width: clamp(3px, 1.1dvh, 5px);
-    border-radius: clamp(14px, 4dvh, 26px);
+    border-width: clamp(3px, calc(var(--app-height, 100svh) * 0.011), 5px);
+    border-radius: clamp(14px, calc(var(--app-height, 100svh) * 0.04), 26px);
     /* 牌面尺寸令牌：全部随视口高度等比缩放 */
-    --seat-card-w: clamp(22px, 7.4dvh, 34px);
-    --seat-card-h: clamp(32px, 10.8dvh, 50px);
-    --board-card-w: clamp(23px, 7.9dvh, 37px);
-    --board-card-h: clamp(34px, 11.4dvh, 54px);
-    --pl-card-w: clamp(27px, 8.6dvh, 41px);
-    --pl-card-h: clamp(40px, 12.4dvh, 60px);
+    --seat-card-w: clamp(22px, calc(var(--app-height, 100svh) * 0.074), 34px);
+    --seat-card-h: clamp(32px, calc(var(--app-height, 100svh) * 0.108), 50px);
+    --board-card-w: clamp(23px, calc(var(--app-height, 100svh) * 0.079), 37px);
+    --board-card-h: clamp(34px, calc(var(--app-height, 100svh) * 0.114), 54px);
+    --pl-card-w: clamp(27px, calc(var(--app-height, 100svh) * 0.086), 41px);
+    --pl-card-h: clamp(40px, calc(var(--app-height, 100svh) * 0.124), 60px);
   }
 
   .holdem-table .table-gold-trim {
     inset: 6px;
-    border-radius: clamp(9px, 3.2dvh, 20px);
+    border-radius: clamp(9px, calc(var(--app-height, 100svh) * 0.032), 20px);
   }
 
   /* 装饰性元素全部折叠 */
@@ -2677,10 +2690,10 @@ body {
   }
 
   .seats-layer .seat-avatar {
-    width: clamp(17px, 4.5dvh, 26px);
-    height: clamp(17px, 4.5dvh, 26px);
-    flex: 0 0 clamp(17px, 4.5dvh, 26px);
-    font-size: clamp(0.56rem, 1.75dvh, 0.85rem);
+    width: clamp(17px, calc(var(--app-height, 100svh) * 0.045), 26px);
+    height: clamp(17px, calc(var(--app-height, 100svh) * 0.045), 26px);
+    flex: 0 0 clamp(17px, calc(var(--app-height, 100svh) * 0.045), 26px);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.0175), 0.85rem);
   }
 
   .seats-layer .seat-name {
@@ -2753,15 +2766,15 @@ body {
   }
 
   .holdem-table .card-rank {
-    font-size: clamp(0.46rem, 2.3dvh, 0.68rem);
+    font-size: clamp(0.46rem, calc(var(--app-height, 100svh) * 0.023), 0.68rem);
   }
 
   .holdem-table .card-suit-small {
-    font-size: clamp(0.4rem, 1.85dvh, 0.56rem);
+    font-size: clamp(0.4rem, calc(var(--app-height, 100svh) * 0.0185), 0.56rem);
   }
 
   .holdem-table .card-center-suit {
-    font-size: clamp(0.7rem, 3.1dvh, 1.05rem);
+    font-size: clamp(0.7rem, calc(var(--app-height, 100svh) * 0.031), 1.05rem);
   }
 
   .holdem-table .card-back-emblem {
@@ -2807,7 +2820,7 @@ body {
     width: auto;
     max-width: 94%;
     padding: 2px 8px;
-    gap: clamp(4px, 1.3dvh, 10px);
+    gap: clamp(4px, calc(var(--app-height, 100svh) * 0.013), 10px);
     border-radius: 10px;
   }
 
@@ -2838,10 +2851,10 @@ body {
 
   .holdem-table:not(.table-6) .seat-pos-2 .seat-avatar,
   .player-seat-wrap .seat .seat-avatar {
-    width: clamp(17px, 4.5dvh, 26px);
-    height: clamp(17px, 4.5dvh, 26px);
-    flex: 0 0 clamp(17px, 4.5dvh, 26px);
-    font-size: clamp(0.56rem, 1.75dvh, 0.85rem);
+    width: clamp(17px, calc(var(--app-height, 100svh) * 0.045), 26px);
+    height: clamp(17px, calc(var(--app-height, 100svh) * 0.045), 26px);
+    flex: 0 0 clamp(17px, calc(var(--app-height, 100svh) * 0.045), 26px);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.0175), 0.85rem);
   }
 
   .holdem-table:not(.table-6) .seat-pos-2 .seat-cards,
@@ -2873,15 +2886,15 @@ body {
   }
 
   .player-seat-wrap .card-rank {
-    font-size: clamp(0.5rem, 2.5dvh, 0.74rem);
+    font-size: clamp(0.5rem, calc(var(--app-height, 100svh) * 0.025), 0.74rem);
   }
 
   .player-seat-wrap .card-suit-small {
-    font-size: clamp(0.44rem, 2dvh, 0.62rem);
+    font-size: clamp(0.44rem, calc(var(--app-height, 100svh) * 0.02), 0.62rem);
   }
 
   .player-seat-wrap .card-center-suit {
-    font-size: clamp(0.78rem, 3.5dvh, 1.15rem);
+    font-size: clamp(0.78rem, calc(var(--app-height, 100svh) * 0.035), 1.15rem);
   }
 
   /* ---------- 4.4 6 人局：环形重排，顶部三席 + 左右下角 + 底部玩家 ---------- */
@@ -2892,10 +2905,10 @@ body {
   }
 
   .holdem-table.table-6 .seats-layer .seat-avatar {
-    width: clamp(16px, 4.2dvh, 24px);
-    height: clamp(16px, 4.2dvh, 24px);
-    flex: 0 0 clamp(16px, 4.2dvh, 24px);
-    font-size: clamp(0.52rem, 1.6dvh, 0.8rem);
+    width: clamp(16px, calc(var(--app-height, 100svh) * 0.042), 24px);
+    height: clamp(16px, calc(var(--app-height, 100svh) * 0.042), 24px);
+    flex: 0 0 clamp(16px, calc(var(--app-height, 100svh) * 0.042), 24px);
+    font-size: clamp(0.52rem, calc(var(--app-height, 100svh) * 0.016), 0.8rem);
   }
 
   .holdem-table.table-6 .seats-layer .seat-name,
@@ -2942,7 +2955,7 @@ body {
     width: auto;
     max-width: 46%;
     padding: 2px 8px;
-    gap: clamp(4px, 1.3dvh, 10px);
+    gap: clamp(4px, calc(var(--app-height, 100svh) * 0.013), 10px);
   }
 
   .holdem-table.table-6 .seat-pos-4 {
@@ -2990,7 +3003,7 @@ body {
   .holdem-center {
     top: 50%;
     left: 50%;
-    gap: clamp(2px, 0.7dvh, 6px);
+    gap: clamp(2px, calc(var(--app-height, 100svh) * 0.007), 6px);
     width: max-content;
     max-width: 60%;
   }
@@ -3001,12 +3014,12 @@ body {
   }
 
   .pot-label {
-    font-size: clamp(0.4rem, 1.2dvh, 0.54rem);
+    font-size: clamp(0.4rem, calc(var(--app-height, 100svh) * 0.012), 0.54rem);
     letter-spacing: 0.6px;
   }
 
   .pot-value {
-    font-size: clamp(0.56rem, 1.8dvh, 0.8rem);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.018), 0.8rem);
   }
 
   .board-cards {
@@ -3023,7 +3036,7 @@ body {
     min-height: 0;
     max-width: 100%;
     padding: 1px 12px;
-    font-size: clamp(0.48rem, 1.55dvh, 0.68rem);
+    font-size: clamp(0.48rem, calc(var(--app-height, 100svh) * 0.0155), 0.68rem);
     line-height: 1.3;
     white-space: nowrap;
     overflow: hidden;
@@ -3033,7 +3046,7 @@ body {
   .speech-bubble {
     max-width: clamp(108px, 24vw, 168px);
     padding: 3px 7px;
-    font-size: clamp(0.46rem, 1.4dvh, 0.62rem);
+    font-size: clamp(0.46rem, calc(var(--app-height, 100svh) * 0.014), 0.62rem);
     line-height: 1.3;
     border-radius: 9px;
   }
@@ -3080,15 +3093,15 @@ body {
   }
 
   .casino-chip {
-    width: clamp(26px, 7.6dvh, 42px);
-    height: clamp(26px, 7.6dvh, 42px);
+    width: clamp(26px, calc(var(--app-height, 100svh) * 0.076), 42px);
+    height: clamp(26px, calc(var(--app-height, 100svh) * 0.076), 42px);
     border-width: 3px;
   }
 
   .chip-inner {
     width: 70%;
     height: 70%;
-    font-size: clamp(0.36rem, 1.05dvh, 0.52rem);
+    font-size: clamp(0.36rem, calc(var(--app-height, 100svh) * 0.0105), 0.52rem);
     border-width: 1px;
   }
 
@@ -3107,7 +3120,7 @@ body {
     flex: 0 1 auto;
     min-width: 0;
     padding: 4px 10px;
-    font-size: clamp(0.56rem, 2dvh, 0.74rem);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.02), 0.74rem);
     letter-spacing: 0;
     border-radius: 9px;
     white-space: nowrap;
@@ -3143,7 +3156,7 @@ body {
   }
 
   .hud-value {
-    font-size: clamp(0.56rem, 2dvh, 0.72rem);
+    font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.02), 0.72rem);
     white-space: nowrap;
   }
 
@@ -3157,7 +3170,7 @@ body {
   .holdem-actions .action-btn {
     flex: 0 1 auto;
     padding: 4px 9px;
-    font-size: clamp(0.52rem, 1.85dvh, 0.68rem);
+    font-size: clamp(0.52rem, calc(var(--app-height, 100svh) * 0.0185), 0.68rem);
     white-space: nowrap;
   }
 
@@ -3177,7 +3190,7 @@ body {
   }
 
   .raise-head strong {
-    font-size: clamp(0.72rem, 2.2dvh, 1rem);
+    font-size: clamp(0.72rem, calc(var(--app-height, 100svh) * 0.022), 1rem);
   }
 
   .raise-slider {
@@ -3190,7 +3203,7 @@ body {
 
   .raise-quick button {
     padding: 3px 2px;
-    font-size: clamp(0.44rem, 1.35dvh, 0.6rem);
+    font-size: clamp(0.44rem, calc(var(--app-height, 100svh) * 0.0135), 0.6rem);
     border-radius: 7px;
   }
 
@@ -3200,6 +3213,72 @@ body {
 
   .raise-actions .action-btn {
     padding: 4px 12px;
-    font-size: clamp(0.48rem, 1.45dvh, 0.66rem);
+    font-size: clamp(0.48rem, calc(var(--app-height, 100svh) * 0.0145), 0.66rem);
+  }
+}
+
+/* =========================================================================
+   iOS Safari「下半屏闪烁」修复层（合成隔离）
+   -------------------------------------------------------------------------
+   作用范围严格限定为手机，桌面端与平板不进入任何一条规则：
+     竖屏 @media (max-width: 640px)
+     横屏 @media (orientation: landscape) and (max-height: 500px) and (max-width: 1024px)
+
+   高度问题已在上方媒体查询里统一为 --app-height（见 <head> 内联脚本）。
+   本层负责第二类诱因：合成层不稳定。
+   iOS WebKit 在卡牌飞入 / 3D 翻转（preserve-3d）/ 大圆角 overflow:hidden 容器
+   重绘时，会把相邻区域的瓦片一起作废重栅格化；贴底的 .controls-bar 正好在
+   牌桌下缘旁边，于是跟着一起闪。给底栏单独一块合成层即可切断这种连带关系。
+
+   注意：这里对 .controls-bar 只用 contain: layout，不加 paint。
+   因为加注面板（.raise-panel）是从底栏向上弹出的，paint 会把面板裁掉。
+   ========================================================================= */
+@media (max-width: 640px), (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
+  /* ---------- 1. 底栏：独立合成层 + 独立布局上下文 ---------- */
+  .controls-bar {
+    -webkit-transform: translateZ(0);
+    transform: translateZ(0);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    contain: layout;
+    isolation: isolate;
+    /* 内边距不参与过渡：工具栏展开/收起时 env() 若变化，瞬间到位而不是逐帧插值 */
+    transition: none;
+  }
+
+  /* ---------- 2. 底栏内部区块：各自独立格式化上下文，互不牵连重排 ---------- */
+  .chip-rack,
+  .action-buttons,
+  .btn-group,
+  .holdem-hud,
+  .holdem-actions {
+    contain: layout;
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+
+  /* ---------- 3. 加注面板：向上弹出的浮层，单独成层 ---------- */
+  .raise-panel {
+    -webkit-transform: translateZ(0);
+    transform: translateZ(0);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    contain: layout;
+  }
+
+  /* ---------- 4. 顶栏同样处理，避免上下两端的合成层来回争夺 ---------- */
+  .top-bar {
+    -webkit-transform: translateZ(0);
+    transform: translateZ(0);
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+    contain: layout;
+  }
+
+  /* ---------- 5. 首帧占位：底栏在 JS 初始化前后高度一致 ----------
+     两个 .game-controls 里始终只有一个可见（另一个带 .hidden 为 display:none），
+     这里显式保证隐藏的那个完全不参与布局，杜绝加载瞬间出现「双控制栏」把底栏顶高一截。 */
+  .game-controls.hidden {
+    display: none !important;
   }
 }

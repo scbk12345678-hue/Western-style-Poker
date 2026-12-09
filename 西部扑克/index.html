@@ -18,6 +18,72 @@
   <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20180%20180%22%20width%3D%22180%22%20height%3D%22180%22%3E%3Cdefs%3E%3CradialGradient%20id%3D%22f%22%20cx%3D%2250%25%22%20cy%3D%2236%25%22%20r%3D%2276%25%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2317713f%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2304180c%22%2F%3E%3C%2FradialGradient%3E%3ClinearGradient%20id%3D%22s%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fbeaad%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23c69a24%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22180%22%20height%3D%22180%22%20fill%3D%22url(%23f)%22%2F%3E%3Crect%20x%3D%2212.5%22%20y%3D%2212.5%22%20width%3D%22155%22%20height%3D%22155%22%20rx%3D%2232%22%20fill%3D%22none%22%20stroke%3D%22%23d4af37%22%20stroke-width%3D%223%22%2F%3E%3Cg%20fill%3D%22url(%23s)%22%20transform%3D%22translate(24.5%2026)%20scale(1.31)%22%3E%3Cpath%20d%3D%22M50%205%20C40%2026%207%2040%207%2061%20C7%2077%2025%2085%2037%2076%20C43%2071%2047%2067%2050%2063%20C53%2067%2057%2071%2063%2076%20C75%2085%2093%2077%2093%2061%20C93%2040%2060%2026%2050%205%20Z%22%2F%3E%3Cpath%20d%3D%22M43%2057%20L57%2057%20L61%2093%20L39%2093%20Z%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" />
 
+  <!-- ===== 单屏高度锁定（必须在样式表之前同步执行） =====
+       只做一件事：把「当前可见视口高度」以像素写入 CSS 变量 --app-height。
+       这样 html / body / .casino-app 只有一个确定的高度来源，
+       不再混用 100vh（大视口）/ -webkit-fill-available（初始包含块）/ 100dvh（逐帧变化）。
+       三种单位在 iOS Safari 首屏、地址栏展开收起时会给出不同数值，
+       贴底的 .controls-bar 因此被反复重排 → 表现为下半屏一阵闪烁。
+       更新策略：连续 resize 期间不提交，等视口稳定后再提交一次，避免逐帧重排。 -->
+  <script>
+    (function () {
+      var root = document.documentElement;
+      var last = 0;
+      var timer = null;
+      var deadline = 0;
+
+      // 静默期：iOS 工具栏展开/收起动画约 300~500ms，期间 resize 每帧触发。
+      // 必须等到动画结束再提交一次，否则就是逐帧重排 → 下半屏闪烁。
+      var QUIET = 180;
+      var MAX_WAIT = 1000;
+
+      function readHeight() {
+        var h = window.innerHeight || (window.visualViewport && window.visualViewport.height) || root.clientHeight || 0;
+        h = Math.round(h);
+        return h > 200 ? h : 0;
+      }
+
+      function commit(force) {
+        var h = readHeight();
+        if (!h) return;
+        if (!force && Math.abs(h - last) < 8) return;
+        last = h;
+        root.style.setProperty("--app-height", h + "px");
+      }
+
+      // 首帧前立即写入：样式表解析时 --app-height 已是像素值，加载瞬间不会高度突变
+      commit(true);
+
+      function fire() {
+        timer = null;
+        deadline = 0;
+        commit(false);
+      }
+
+      // 静默期提交：防抖 QUIET；若视口连续变化超过 MAX_WAIT，则强制提交一次后重新计时，
+      // 保证既不会逐帧重排，也不会被无限推迟。
+      function schedule() {
+        if (!deadline) deadline = Date.now() + MAX_WAIT;
+        clearTimeout(timer);
+        var delay = Math.max(0, Math.min(QUIET, deadline - Date.now()));
+        timer = setTimeout(fire, delay);
+      }
+
+      window.addEventListener("resize", schedule, { passive: true });
+      window.addEventListener("load", schedule, { passive: true });
+      window.addEventListener("pageshow", schedule, { passive: true });
+      // 转屏：旋转动画约 300ms，等它结束再走一次正常的静默期提交，避免拿到中间态高度
+      window.addEventListener(
+        "orientationchange",
+        function () {
+          deadline = 0;
+          setTimeout(schedule, 320);
+        },
+        { passive: true }
+      );
+    })();
+  </script>
+
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
