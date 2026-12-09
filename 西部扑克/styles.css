@@ -3234,8 +3234,9 @@ body {
    因为加注面板（.raise-panel）是从底栏向上弹出的，paint 会把面板裁掉。
    ========================================================================= */
 @media (max-width: 640px), (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
-  /* ---------- 1. 底栏：独立合成层 + 独立布局上下文 ---------- */
+  /* ---------- 1. 底栏：独立合成层 + 独立布局上下文，层级高于座位、低于 Toast ---------- */
   .controls-bar {
+    z-index: 50;
     -webkit-transform: translateZ(0);
     transform: translateZ(0);
     -webkit-backface-visibility: hidden;
@@ -3246,7 +3247,14 @@ body {
     transition: none;
   }
 
-  /* ---------- 2. 底栏内部区块：各自独立格式化上下文，互不牵连重排 ---------- */
+  /* ---------- 2. 牌桌：隔离座位与 3D 卡牌的层叠上下文，避免穿透到加注面板上方 ---------- */
+  .table-wrapper {
+    position: relative;
+    z-index: 1;
+    isolation: isolate;
+  }
+
+  /* ---------- 3. 底栏内部区块：各自独立格式化上下文，互不牵连重排 ---------- */
   .chip-rack,
   .action-buttons,
   .btn-group,
@@ -3257,16 +3265,15 @@ body {
     backface-visibility: hidden;
   }
 
-  /* ---------- 3. 加注面板：向上弹出的浮层，单独成层 ---------- */
+  /* ---------- 4. 加注面板：保留浮层层级与触摸响应，不额外创建 3D 合成层 ---------- */
   .raise-panel {
-    -webkit-transform: translateZ(0);
-    transform: translateZ(0);
+    z-index: 40;
+    pointer-events: auto;
     -webkit-backface-visibility: hidden;
     backface-visibility: hidden;
-    contain: layout;
   }
 
-  /* ---------- 4. 顶栏同样处理，避免上下两端的合成层来回争夺 ---------- */
+  /* ---------- 5. 顶栏同样处理，避免上下两端的合成层来回争夺 ---------- */
   .top-bar {
     -webkit-transform: translateZ(0);
     transform: translateZ(0);
@@ -3275,7 +3282,7 @@ body {
     contain: layout;
   }
 
-  /* ---------- 5. 首帧占位：底栏在 JS 初始化前后高度一致 ----------
+  /* ---------- 6. 首帧占位：底栏在 JS 初始化前后高度一致 ----------
      两个 .game-controls 里始终只有一个可见（另一个带 .hidden 为 display:none），
      这里显式保证隐藏的那个完全不参与布局，杜绝加载瞬间出现「双控制栏」把底栏顶高一截。 */
   .game-controls.hidden {
