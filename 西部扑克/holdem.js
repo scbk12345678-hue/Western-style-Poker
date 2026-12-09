@@ -1209,23 +1209,23 @@
     const showSeatsBtn = !s.locked && s.handNo === 0 && s.phase === "idle";
     if (el.seatsBtn) {
       el.seatsBtn.classList.toggle("hidden", !showSeatsBtn);
-      el.seatsBtn.textContent = s.seatCount === 4 ? "4人桌（切换6人）" : "6人桌（切换4人）";
+      el.seatsBtn.textContent = s.seatCount === 4 ? "切6人桌" : "切4人桌";
     }
 
     const showNext = s.phase === "idle" || s.phase === "ended";
     el.nextBtn.classList.toggle("hidden", !showNext);
     el.nextBtn.disabled = s.busy;
-    el.nextBtn.textContent = s.handNo === 0 ? "开始牌局 DEAL" : "下一局 NEXT HAND";
+    el.nextBtn.textContent = s.handNo === 0 ? "开始牌局" : "下一局";
 
     if (!myTurn) {
-      el.callBtn.textContent = "跟注 CALL";
+      el.callBtn.textContent = "跟注";
       hideRaisePanel();
       return;
     }
 
     const toCall = Math.max(0, s.currentBet - me.bet);
     if (toCall === 0) {
-      el.callBtn.textContent = "过牌 CHECK";
+      el.callBtn.textContent = "过牌";
     } else if (toCall >= me.chips) {
       el.callBtn.textContent = `跟注全下 ${formatMoney(me.chips)}`;
     } else {

@@ -19,8 +19,8 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20180%20180%22%20width%3D%22180%22%20height%3D%22180%22%3E%3Cdefs%3E%3CradialGradient%20id%3D%22f%22%20cx%3D%2250%25%22%20cy%3D%2236%25%22%20r%3D%2276%25%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%2317713f%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%2304180c%22%2F%3E%3C%2FradialGradient%3E%3ClinearGradient%20id%3D%22s%22%20x1%3D%220%22%20y1%3D%220%22%20x2%3D%220%22%20y2%3D%221%22%3E%3Cstop%20offset%3D%220%22%20stop-color%3D%22%23fbeaad%22%2F%3E%3Cstop%20offset%3D%221%22%20stop-color%3D%22%23c69a24%22%2F%3E%3C%2FlinearGradient%3E%3C%2Fdefs%3E%3Crect%20width%3D%22180%22%20height%3D%22180%22%20fill%3D%22url(%23f)%22%2F%3E%3Crect%20x%3D%2212.5%22%20y%3D%2212.5%22%20width%3D%22155%22%20height%3D%22155%22%20rx%3D%2232%22%20fill%3D%22none%22%20stroke%3D%22%23d4af37%22%20stroke-width%3D%223%22%2F%3E%3Cg%20fill%3D%22url(%23s)%22%20transform%3D%22translate(24.5%2026)%20scale(1.31)%22%3E%3Cpath%20d%3D%22M50%205%20C40%2026%207%2040%207%2061%20C7%2077%2025%2085%2037%2076%20C43%2071%2047%2067%2050%2063%20C53%2067%2057%2071%2063%2076%20C75%2085%2093%2077%2093%2061%20C93%2040%2060%2026%2050%205%20Z%22%2F%3E%3Cpath%20d%3D%22M43%2057%20L57%2057%20L61%2093%20L39%2093%20Z%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" />
 
   <!-- ===== 单屏高度锁定（必须在样式表之前同步执行） =====
-       只做一件事：把「当前可见视口高度」以像素写入 CSS 变量 --app-height。
-       这样 html / body / .casino-app 只有一个确定的高度来源，
+       把稳定后的视口高度以像素写入 CSS 变量 --app-height，供手机横屏尺寸计算。
+       html / body / .casino-app 则由 CSS 的 100% 高度与 fixed 定位直接贴合视口，
        不再混用 100vh（大视口）/ -webkit-fill-available（初始包含块）/ 100dvh（逐帧变化）。
        三种单位在 iOS Safari 首屏、地址栏展开收起时会给出不同数值，
        贴底的 .controls-bar 因此被反复重排 → 表现为下半屏一阵闪烁。
@@ -38,7 +38,7 @@
       var MAX_WAIT = 1000;
 
       function readHeight() {
-        var h = window.innerHeight || (window.visualViewport && window.visualViewport.height) || root.clientHeight || 0;
+        var h = Math.max(window.innerHeight || 0, root.clientHeight || 0);
         h = Math.round(h);
         return h > 200 ? h : 0;
       }
@@ -70,6 +70,7 @@
       }
 
       window.addEventListener("resize", schedule, { passive: true });
+      window.visualViewport && window.visualViewport.addEventListener("resize", schedule, { passive: true });
       window.addEventListener("load", schedule, { passive: true });
       window.addEventListener("pageshow", schedule, { passive: true });
       // 转屏：旋转动画约 300ms，等它结束再走一次正常的静默期提交，避免拿到中间态高度
@@ -237,18 +238,18 @@
           <div class="btn-group" id="betting-actions">
             <button class="action-btn secondary" id="clear-bet-btn" type="button">清空下注</button>
             <button class="action-btn secondary" id="rebet-btn" type="button" disabled>重复上局</button>
-            <button class="action-btn primary gold" id="deal-btn" type="button" disabled>发牌 DEAL</button>
+            <button class="action-btn primary gold" id="deal-btn" type="button" disabled>发牌</button>
           </div>
 
           <div class="btn-group hidden" id="play-actions">
-            <button class="action-btn primary" id="hit-btn" type="button">要牌 HIT</button>
-            <button class="action-btn warning" id="stand-btn" type="button">停牌 STAND</button>
-            <button class="action-btn accent" id="double-btn" type="button">双倍 DOUBLE</button>
-            <button class="action-btn purple" id="split-btn" type="button">分牌 SPLIT</button>
+            <button class="action-btn primary" id="hit-btn" type="button">要牌</button>
+            <button class="action-btn warning" id="stand-btn" type="button">停牌</button>
+            <button class="action-btn accent" id="double-btn" type="button">双倍</button>
+            <button class="action-btn purple" id="split-btn" type="button">分牌</button>
           </div>
 
           <div class="btn-group hidden" id="round-over-actions">
-            <button class="action-btn primary gold" id="new-round-btn" type="button">再来一局 NEW HAND</button>
+            <button class="action-btn primary gold" id="new-round-btn" type="button">再来一局</button>
           </div>
         </div>
       </div>
@@ -272,12 +273,12 @@
         </div>
 
         <div class="holdem-actions" id="holdem-actions">
-          <button class="action-btn secondary" id="hd-fold" type="button">弃牌 FOLD</button>
-          <button class="action-btn primary" id="hd-call" type="button">过牌 CHECK</button>
-          <button class="action-btn accent" id="hd-raise" type="button">加注 RAISE</button>
-          <button class="action-btn purple" id="hd-allin" type="button">全下 ALL-IN</button>
-          <button class="action-btn secondary" id="hd-seats" type="button">4人桌 / 6人桌</button>
-          <button class="action-btn primary gold" id="hd-next" type="button">开始牌局 DEAL</button>
+          <button class="action-btn secondary" id="hd-fold" type="button">弃牌</button>
+          <button class="action-btn primary" id="hd-call" type="button">过牌</button>
+          <button class="action-btn accent" id="hd-raise" type="button">加注</button>
+          <button class="action-btn purple" id="hd-allin" type="button">全下</button>
+          <button class="action-btn secondary" id="hd-seats" type="button">切6人桌</button>
+          <button class="action-btn primary gold" id="hd-next" type="button">开始牌局</button>
         </div>
 
         <!-- 加注面板 -->

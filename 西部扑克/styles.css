@@ -1939,27 +1939,28 @@ body {
    ========================================================= */
 @media (max-width: 640px) {
   /* ---------- 1. 锁死单屏容器 ---------- */
-  /* 高度只认一个来源：--app-height（<head> 内联脚本按 innerHeight 写入，带静默期防抖）。
-     原先混用 height:100vh（大视口）+ min-height:-webkit-fill-available（初始包含块）
-     + max-height:calc(var(--app-height, 100svh) * 1)（随 Safari 工具栏动画逐帧变化），三者互相拉扯，
-     贴底的 .controls-bar 会被反复重排 → 首屏下半屏一阵闪烁。
-     第一行 100vh 是给不支持 var() / svh 的老浏览器留的兜底，行为与修改前一致。 */
+  /* 统一使用 100dvh（含底部安全区的真实可视高度）作为唯一高度来源。
+     不再混用 height: 100%（iOS 主屏全屏下不含安全区，会覆盖 bottom: 0
+     并在 .controls-bar 下方露出 34px 黑边），也不再使用 fixed + inset: 0。
+     .casino-app 改为普通文档流内的相对定位容器，直接占据 100dvh。 */
   html,
   body {
-    height: 100vh;
-    height: var(--app-height, 100svh);
+    width: 100%;
+    height: 100dvh;
     min-height: 0;
-    max-height: var(--app-height, 100svh);
+    max-height: 100dvh;
     overflow: hidden;
     overscroll-behavior: none;
     background: #0b0d0f;
   }
 
   .casino-app {
-    height: 100vh;
-    height: var(--app-height, 100svh);
+    position: relative;
+    inset: auto;
+    width: 100%;
+    height: 100dvh;
     min-height: 0;
-    max-height: var(--app-height, 100svh);
+    max-height: 100dvh;
     overflow: hidden;
     gap: 6px;
     padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
@@ -2278,15 +2279,16 @@ body {
 
   .btn-group {
     flex-wrap: nowrap;
-    gap: 8px;
+    gap: 6px;
     justify-content: stretch;
     width: 100%;
+    min-width: 0;
   }
 
   .action-btn {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
-    padding: 9px 6px;
+    padding: 8px 6px;
     font-size: 0.72rem;
     letter-spacing: 0;
     border-radius: 9px;
@@ -2328,17 +2330,21 @@ body {
   .holdem-actions {
     flex-wrap: nowrap;
     justify-content: stretch;
-    gap: 8px;
+    gap: 6px;
     width: 100%;
+    min-width: 0;
   }
 
   .holdem-actions .action-btn {
-    flex: 1 1 0;
-    padding: 9px 4px;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 8px 4px;
     font-size: 0.66rem;
+    line-height: 1.2;
     white-space: nowrap;
     overflow: visible;
     text-overflow: clip;
+    text-align: center;
   }
 
   .raise-panel {
@@ -2371,22 +2377,27 @@ body {
   }
 
   /* ---------- 1. 零滚动条：html / body / .casino-app 锁死一屏 ---------- */
+  /* 外层高度统一用 100dvh：始终等于当前真实可视高度（含底部安全区），
+     height: 100% 在 iOS 主屏全屏下会按不含安全区的高度计算并覆盖 bottom: 0，
+     导致 .controls-bar 下方出现约 34px 黑色空隙，故这里不再使用 100%/fixed+inset。 */
   html,
   body {
-    height: 100vh;
-    height: var(--app-height, 100svh);
+    width: 100%;
+    height: 100dvh;
     min-height: 0;
-    max-height: var(--app-height, 100svh);
+    max-height: 100dvh;
     overflow: hidden;
     overscroll-behavior: none;
     background: #0b0d0f;
   }
 
   .casino-app {
-    height: 100vh;
-    height: var(--app-height, 100svh);
+    position: relative;
+    inset: auto;
+    width: 100%;
+    height: 100dvh;
     min-height: 0;
-    max-height: var(--app-height, 100svh);
+    max-height: 100dvh;
     overflow: hidden;
     gap: clamp(2px, calc(var(--app-height, 100svh) * 0.008), 6px);
     /* 横屏下灵动岛在左右两侧、手势条在底部，逐边避让 */
@@ -3112,18 +3123,22 @@ body {
   }
 
   .btn-group {
+    flex: 1 1 auto;
     flex-wrap: nowrap;
-    gap: clamp(5px, 1vw, 10px);
+    justify-content: flex-end;
+    gap: 6px;
+    min-width: 0;
   }
 
   .action-btn {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     min-width: 0;
-    padding: 4px 10px;
+    padding: 4px 6px;
     font-size: clamp(0.56rem, calc(var(--app-height, 100svh) * 0.02), 0.74rem);
     letter-spacing: 0;
     border-radius: 9px;
     white-space: nowrap;
+    text-align: center;
   }
 
   /* 德州底栏：HUD 与按钮组各占一行内的左右两段 */
@@ -3161,17 +3176,21 @@ body {
   }
 
   .holdem-actions {
-    flex: 0 0 auto;
+    flex: 1 1 auto;
+    min-width: 0;
     flex-wrap: nowrap;
     justify-content: flex-end;
-    gap: clamp(4px, 0.9vw, 9px);
+    gap: 6px;
   }
 
   .holdem-actions .action-btn {
-    flex: 0 1 auto;
-    padding: 4px 9px;
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 6px 4px;
     font-size: clamp(0.52rem, calc(var(--app-height, 100svh) * 0.0185), 0.68rem);
+    line-height: 1.2;
     white-space: nowrap;
+    text-align: center;
   }
 
   /* ---------- 6. 加注面板：底栏上方弹出，不超出屏幕 ---------- */
