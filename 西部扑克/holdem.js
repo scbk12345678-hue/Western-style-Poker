@@ -403,6 +403,747 @@
   }
 
   /* =========================================================
+     进阶牌力引擎（纯逻辑 · 不触碰 DOM / 动画 / 音效）
+       analyzeBoard     公共牌湿润度分析
+       evaluateDraws    听牌潜力评估（同花听牌 / 两头顺 / 卡顺）
+       madeHandScore    翻牌后成牌强度（顶对 / 中对 / 两对 / 三条 精确分级）
+       postflopStrength 成牌 + 听牌隐含牌力
+       preflopClass     起手牌分级（premium = QQ+ / AK）
+     ========================================================= */
+
+  const STRAIGHT_HIGHS = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+  const FALLBACK_PROFILE = { name: "临时牌手", tight: 0.5, aggr: 0.55, bluff: 0.18 };
+
+  function clamp01(v) {
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+
+  function clampNum(v, lo, hi) {
+    return v < lo ? lo : v > hi ? hi : v;
+  }
+
+  function rankSetOf(cards) {
+    const set = new Set();
+    for (const c of cards) {
+      set.add(c.value);
+      if (c.value === 14) set.add(1); // A 可作 1 组成轮子顺
+    }
+    return set;
+  }
+
+  function completesStraight(set) {
+    for (const hi of STRAIGHT_HIGHS) {
+      let ok = true;
+      for (let v = hi - 4; v <= hi; v++) {
+        if (!set.has(v)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  /* ---------- 1. 公共牌湿润度分析 ---------- */
+  function analyzeBoard(board) {
+    const res = {
+      wetness: 0.32,
+      suitMax: 0,
+      twoTone: false,
+      monotone: false,
+      flushPossible: false,
+      connected: false,
+      paired: false,
+      straightDensity: 0,
+    };
+    if (!board || board.length < 3) return res;
+
+    // 花色集中度：2 张同花 = 半湿润，3 张同花 = 极湿润
+    const suitCount = {};
+    for (const c of board) suitCount[c.suit] = (suitCount[c.suit] || 0) + 1;
+    const suitMax = Math.max(...Object.values(suitCount));
+    res.suitMax = suitMax;
+    res.twoTone = suitMax === 2;
+    res.monotone = suitMax >= 3;
+    res.flushPossible = suitMax >= 3;
+
+    let suitScore = 0;
+    if (suitMax >= 4) suitScore = 0.72;
+    else if (suitMax === 3) suitScore = 0.55;
+    else if (suitMax === 2) suitScore = 0.3;
+
+    // 顺子连接度：任意两张点数跨度 ≤ 2 视为相连
+    const vals = [...new Set(board.map((c) => c.value))].sort((a, b) => a - b);
+    res.paired = vals.length < board.length;
+
+    let closePairs = 0;
+    let totalPairs = 0;
+    for (let i = 0; i < vals.length; i++) {
+      for (let j = i + 1; j < vals.length; j++) {
+        totalPairs++;
+        if (Math.abs(vals[i] - vals[j]) <= 2) closePairs++;
+      }
+    }
+    const density = totalPairs > 0 ? closePairs / totalPairs : 0;
+    res.straightDensity = density;
+    res.connected = density >= 0.5;
+
+    // 窗口法：统计落在 4 点跨度内的最大牌数
+    let windowMax = 0;
+    for (const v of vals) {
+      const inWindow = vals.filter((x) => x >= v && x <= v + 4).length;
+      if (inWindow > windowMax) windowMax = inWindow;
+    }
+
+    let straightScore = 0.04;
+    if (windowMax >= 4) straightScore = 0.45;
+    else if (windowMax === 3) straightScore = 0.3;
+    else if (windowMax === 2) straightScore = 0.13;
+
+    const densityScore = density >= 0.85 ? 0.45 : density >= 0.6 ? 0.32 : density >= 0.34 ? 0.16 : 0.04;
+    straightScore = Math.max(straightScore, densityScore);
+
+    let wetness = suitScore + straightScore;
+    if (res.paired) wetness *= 0.86; // 对子面削弱听牌价值
+    res.wetness = clamp01(wetness);
+    return res;
+  }
+
+  /* ---------- 2. 听牌潜力评估（仅翻牌圈 / 转牌圈） ---------- */
+  function evaluateDraws(cards, board) {
+    const out = {
+      flushDraw: false,
+      backdoorFlush: false,
+      oesd: false,
+      gutshot: false,
+      straightOuts: 0,
+      bonus: 0,
+    };
+    if (!board || board.length < 3 || board.length >= 5 || !cards || cards.length < 2) return out;
+
+    const all = [...cards, ...board];
+    const made = evaluateBest(all);
+    const madeStraight = !!made && (made.category === 4 || made.category === 8 || made.category === 9);
+    const madeFlush = !!made && (made.category >= 5);
+
+    // --- 同花听牌 ---
+    const suitCount = {};
+    for (const c of all) suitCount[c.suit] = (suitCount[c.suit] || 0) + 1;
+    let bestSuit = null;
+    let bestCount = 0;
+    for (const s of Object.keys(suitCount)) {
+      if (suitCount[s] > bestCount) {
+        bestCount = suitCount[s];
+        bestSuit = s;
+      }
+    }
+    const holeHasBestSuit = bestSuit !== null && cards.some((c) => c.suit === bestSuit);
+    if (!madeFlush && bestCount === 4 && holeHasBestSuit) out.flushDraw = true;
+    else if (!madeFlush && bestCount === 3 && holeHasBestSuit && board.length === 3) out.backdoorFlush = true;
+
+    // --- 顺子听牌（统计有效补牌：缺失点数 × 4 张） ---
+    if (!madeStraight) {
+      const present = rankSetOf(all);
+      let rankOuts = 0;
+      for (let r = 2; r <= 14; r++) {
+        if (present.has(r)) continue;
+        const test = new Set(present);
+        test.add(r);
+        if (r === 14) test.add(1);
+        if (completesStraight(test)) rankOuts++;
+      }
+      out.straightOuts = rankOuts * 4;
+      if (rankOuts >= 2) out.oesd = true; // 两头顺 / 双卡顺 ≈ 8 张补牌
+      else if (rankOuts === 1) out.gutshot = true; // 卡顺 ≈ 4 张补牌
+    }
+
+    let bonus = 0;
+    if (out.flushDraw) bonus = 0.22; // 四张同花听牌 +0.22 隐含牌力
+    if (out.oesd) bonus = 1 - (1 - bonus) * (1 - 0.18); // 两头顺 +0.18
+    else if (out.gutshot) bonus = 1 - (1 - bonus) * (1 - 0.08);
+    if (out.backdoorFlush) bonus = Math.max(bonus, 0.045);
+    if (board.length === 4) bonus *= 0.82; // 转牌圈只剩一张，打折
+
+    out.bonus = bonus;
+    return out;
+  }
+
+  /* ---------- 3. 翻牌后成牌强度（替代 0.22 + cat * 0.12） ---------- */
+  function madeHandScore(cards, board) {
+    if (!board || board.length < 3 || !cards || cards.length < 2) return 0.4;
+
+    const all = [...cards, ...board];
+    const ev = evaluateBest(all);
+    const cat = ev ? ev.category : 0;
+
+    const boardRanks = [...new Set(board.map((c) => c.value))].sort((a, b) => b - a);
+    const boardTop = boardRanks[0] || 0;
+    const boardSecond = boardRanks[1] || 0;
+    const boardThird = boardRanks[2] || 0;
+
+    const holeRanks = cards.map((c) => c.value).sort((a, b) => b - a);
+    const pocket = holeRanks[0] === holeRanks[1];
+    const kickerNorm = (v) => clamp01((v - 2) / 12);
+    const holeUses = (v) => cards.some((c) => c.value === v);
+
+    const freq = new Map();
+    for (const c of all) freq.set(c.value, (freq.get(c.value) || 0) + 1);
+    const groups = [...freq.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+    const pairRank = groups[0] && groups[0][1] >= 2 ? groups[0][0] : 0;
+
+    if (cat >= 9) return 0.99;
+    if (cat === 8) return 0.985;
+    if (cat === 7) return 0.97;
+
+    if (cat === 6) {
+      // 葫芦：底牌参与的葫芦更硬
+      const setRank = groups[0][0];
+      return holeUses(setRank) || pocket ? 0.955 : 0.935;
+    }
+
+    if (cat === 5) {
+      const suitCount = {};
+      for (const c of all) suitCount[c.suit] = (suitCount[c.suit] || 0) + 1;
+      let flushSuit = null;
+      for (const s of Object.keys(suitCount)) {
+        if (suitCount[s] >= 5) flushSuit = s;
+      }
+      const holeFlushCards = cards.filter((c) => c.suit === flushSuit).length;
+      const boardFlushCards = board.filter((c) => c.suit === flushSuit).length;
+      if (holeFlushCards >= 2) return 0.955;
+      if (holeFlushCards === 1 && boardFlushCards === 4) return 0.915;
+      if (holeFlushCards >= 1) return 0.935;
+      return 0.9;
+    }
+
+    if (cat === 4) {
+      // 顺子：越靠近坚果顺越强
+      const set = rankSetOf(all);
+      let hi = 5;
+      for (const h of STRAIGHT_HIGHS) {
+        let ok = true;
+        for (let v = h - 4; v <= h; v++) {
+          if (!set.has(v)) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) hi = h;
+      }
+      return Math.min(0.935, 0.885 + (hi - 5) * 0.005);
+    }
+
+    if (cat === 3) {
+      const tripRank = groups[0][0];
+      if (pocket && holeRanks[0] === tripRank) return 0.925; // 暗三条
+      if (holeUses(tripRank)) return 0.895; // 明三条
+      return 0.87; // 公共牌三条
+    }
+
+    if (cat === 2) {
+      const r1 = groups[0][0];
+      const r2 = groups[1][0];
+      const uses1 = holeUses(r1);
+      const uses2 = holeUses(r2);
+      let s = 0.76;
+      if (uses1 && uses2) s = 0.795;
+      else if (uses1 || uses2) s = 0.775;
+      if (r1 === boardTop && r2 === boardSecond) s += 0.04; // 顶两对
+      else if (r1 === boardTop) s += 0.02;
+      if (board.filter((c) => c.value === r2).length >= 2) s -= 0.015; // 牌面已成对
+      return clampNum(s, 0.76, 0.845);
+    }
+
+    if (cat === 1) {
+      if (pocket) {
+        if (pairRank > boardTop) return clampNum(0.7 + (pairRank - boardTop) * 0.012, 0.7, 0.86); // 超对
+        return 0.44 + kickerNorm(pairRank) * 0.06; // 低对（被牌面盖帽）
+      }
+      const other = cards.find((c) => c.value !== pairRank);
+      const kick = kickerNorm(other ? other.value : holeRanks[0]);
+      if (pairRank === boardTop) return 0.6 + kick * 0.12; // 顶对 0.60 ~ 0.72
+      if (pairRank === boardSecond) return 0.455 + kick * 0.055; // 中对 0.455 ~ 0.51
+      if (pairRank === boardThird) return 0.385 + kick * 0.05; // 底对
+      return 0.36 + kick * 0.04;
+    }
+
+    // 高牌
+    const overcards = holeRanks.filter((v) => v > boardTop).length;
+    let s = 0.1 + overcards * 0.085;
+    if (holeRanks[0] === 14 && holeRanks[1] === 13) s += 0.03; // AK 空气
+    return clamp01(s);
+  }
+
+  /* ---------- 成牌 + 听牌隐含牌力 ---------- */
+  function postflopStrength(cards, board) {
+    const made = madeHandScore(cards, board);
+    const draws = evaluateDraws(cards, board);
+    const texture = analyzeBoard(board);
+    let s = made;
+    if (draws.bonus > 0) s = made + draws.bonus * (1 - made * 0.55);
+    if (made >= 0.42 && made < 0.78 && texture.wetness > 0.6) s -= 0.035; // 湿润面中等牌脆弱
+    if (texture.paired && made >= 0.36 && made < 0.62) s -= 0.02;
+    return clamp01(Math.max(0.05, s));
+  }
+
+  /* ---------- 4. 起手牌分级 ---------- */
+  function preflopClass(cards) {
+    const strength = preflopStrength(cards || []);
+    if (!cards || cards.length < 2) return { tier: "weak", strength, label: "边缘" };
+    const [c1, c2] = cards;
+    const hi = Math.max(c1.value, c2.value);
+    const lo = Math.min(c1.value, c2.value);
+    const pair = hi === lo;
+    const suited = c1.suit === c2.suit;
+    const gap = hi - lo;
+
+    let tier = "weak";
+    if (pair) {
+      if (hi >= 12) tier = "premium"; // QQ+
+      else if (hi >= 10) tier = "strong"; // JJ / TT
+      else if (hi >= 7) tier = "medium"; // 99 - 77
+    } else if (hi === 14 && lo === 13) {
+      tier = "premium"; // AK
+    } else if ((hi === 14 && lo >= 11) || (hi === 13 && lo === 12)) {
+      tier = "strong"; // AQ / AJ / KQ
+    } else if (
+      (suited && hi >= 13 && lo >= 10) ||
+      (hi === 14 && lo >= 10) ||
+      (hi === 13 && lo >= 11)
+    ) {
+      tier = "medium";
+    } else if (suited && gap <= 2 && hi >= 8) {
+      tier = "medium";
+    }
+    const labels = { premium: "顶级", strong: "强牌", medium: "中等", weak: "边缘" };
+    return { tier, strength, label: labels[tier] };
+  }
+
+  /* =========================================================
+     对手行为记忆（跨局统计，按座位 + 身份保存）
+     ========================================================= */
+  function emptyRead() {
+    return {
+      hands: 0,
+      lastHandNo: -1,
+      preflopActions: 0,
+      preflopRaises: 0,
+      postflopActions: 0,
+      bigBets: 0,
+      facedBet: 0,
+      foldedToBet: 0,
+      showdowns: 0,
+      showdownSum: 0,
+    };
+  }
+
+  function resetSeatReads(seatId) {
+    if (!state) return;
+    if (state.reads) delete state.reads[seatId];
+    if (state.readOwners) delete state.readOwners[seatId];
+  }
+
+  function readFor(seatId) {
+    if (!state) return emptyRead();
+    if (!state.reads) state.reads = {};
+    if (!state.readOwners) state.readOwners = {};
+    const p = state.players ? state.players.find((pl) => pl.id === seatId) : null;
+    const owner = p ? p.name : "";
+    // 换人补位 / 换桌重建 → 该座位统计自动重置
+    if (!state.reads[seatId] || state.readOwners[seatId] !== owner) {
+      state.reads[seatId] = emptyRead();
+      state.readOwners[seatId] = owner;
+    }
+    return state.reads[seatId];
+  }
+
+  function opponentRead(seatId) {
+    if (seatId === null || seatId === undefined || seatId < 0) {
+      return { caution: 0.35, foldRate: 0.4, bigBetRate: 0.3, showdown: 0.55, hands: 0 };
+    }
+    const r = readFor(seatId);
+    const hands = r.hands || 0;
+    const bigBetRate = r.postflopActions > 0 ? r.bigBets / r.postflopActions : 0.3;
+    const foldRate = r.facedBet > 0 ? r.foldedToBet / r.facedBet : 0.4;
+    const showdown = r.showdowns > 0 ? r.showdownSum / r.showdowns : 0.55;
+
+    let caution = 0.35;
+    if (hands >= 3) {
+      if (bigBetRate < 0.18) caution += 0.22; // 极少下大注
+      if (showdown >= 0.62) caution += 0.2; // 摊牌几乎全是强牌
+      if (bigBetRate > 0.45 && showdown < 0.5) caution -= 0.22; // 爱诈唬的疯子，放宽
+    }
+    return { caution: clamp01(caution), foldRate, bigBetRate, showdown, hands };
+  }
+
+  /* 当前街下注动作跟踪（加注次数、跟注人数、谁在最后加注） */
+  function syncStreetState() {
+    if (!state) return;
+    const tag = `${state.handNo}|${state.phase}|${state.board ? state.board.length : 0}`;
+    if (state.streetTag !== tag) {
+      state.streetTag = tag;
+      state.raiseCountThisStreet = 0;
+      state.callCountThisStreet = 0;
+      state.lastAggressorId = -1;
+      for (const p of state.players) p.checkedThisStreet = false;
+    }
+  }
+
+  function recordAction(player, action, before) {
+    if (!state || !player || !before) return;
+    const r = readFor(player.id);
+    if (r.lastHandNo !== state.handNo) {
+      r.hands += 1;
+      r.lastHandNo = state.handNo;
+    }
+    const added = Math.max(0, player.bet - before.bet);
+    const raised = player.bet > before.currentBet;
+
+    if (raised) {
+      state.raiseCountThisStreet = (state.raiseCountThisStreet || 0) + 1;
+      state.lastAggressorId = player.id;
+    }
+
+    if (before.phase === "preflop") {
+      r.preflopActions += 1;
+      if (raised) r.preflopRaises += 1;
+      if (action === "call") state.callCountThisStreet = (state.callCountThisStreet || 0) + 1; // 跛入者计数
+      return;
+    }
+
+    if (action === "check") {
+      player.checkedThisStreet = true;
+    }
+    if (before.toCall > 0) {
+      r.facedBet += 1;
+      if (action === "fold") r.foldedToBet += 1;
+    }
+    r.postflopActions += 1;
+    if (raised && before.pot > 0 && added >= before.pot * 0.5) r.bigBets += 1; // 大注频率
+  }
+
+  function recordShowdown(ids) {
+    if (!state || !state.board) return;
+    for (const id of ids) {
+      const p = state.players.find((pl) => pl.id === id);
+      if (!p || !p.cards || p.cards.length < 2) continue;
+      const ev = evaluateBest([...p.cards, ...state.board]);
+      if (!ev) continue;
+      const r = readFor(id);
+      r.showdowns += 1;
+      r.showdownSum += madeHandScore(p.cards, state.board);
+    }
+  }
+
+  /* =========================================================
+     AI 决策：位置、尺度、极化、对手画像
+     ========================================================= */
+  function positionOrder() {
+    const order = [];
+    if (!state) return order;
+    const n = state.players.length;
+    const start = nextSeat(state.dealerIndex, (p) => canAct(p));
+    if (start < 0) return order;
+    for (let k = 0; k < n; k++) {
+      const idx = (start + k) % n;
+      if (canAct(state.players[idx])) order.push(idx);
+    }
+    return order;
+  }
+
+  function isInPosition(ai) {
+    const order = positionOrder();
+    if (!order.length) return false;
+    return order[order.length - 1] === ai.id;
+  }
+
+  function raiseCap(ai) {
+    const minTotal = state.currentBet + state.minRaise;
+    const maxTotal = ai.bet + ai.chips;
+    if (maxTotal <= minTotal) return { minTotal, maxTotal, ok: false };
+    return { minTotal, maxTotal, ok: true };
+  }
+
+  function clampRaiseTarget(ai, target) {
+    const { minTotal, maxTotal } = raiseCap(ai);
+    let t = Math.round(target / 10) * 10;
+    if (t < minTotal) t = minTotal;
+    if (t > maxTotal) t = maxTotal;
+    return t;
+  }
+
+  /* 下注尺度只由牌面湿润度决定，与手牌强弱完全脱钩 */
+  function boardBetFraction(wetness) {
+    return wetness >= 0.4 ? 0.75 : 0.33;
+  }
+
+  function betAction(ai, amount, made, canCheck) {
+    const maxTotal = ai.bet + ai.chips;
+    let target = ai.bet + Math.max(BB, Math.round(amount / 10) * 10);
+    // 不把小牌推成全下：满推只留给顶级成牌
+    if (target >= maxTotal * 0.92) {
+      if (made >= 0.855) return { action: "allin" };
+      target = Math.round((maxTotal * 0.55) / 10) * 10;
+    }
+    const minTotal = state.currentBet + state.minRaise;
+    if (target < minTotal) target = minTotal;
+    if (target >= maxTotal) {
+      if (made >= 0.855) return { action: "allin" };
+      return { action: canCheck ? "check" : "call" };
+    }
+    return { action: "raise", raiseTo: Math.round(target / 10) * 10 };
+  }
+
+  function raiseFacingBet(ai, wetness, toCall, made) {
+    const frac = wetness >= 0.5 ? 0.75 : 0.6;
+    const potRaise = Math.round(((state.pot + toCall) * frac) / 10) * 10;
+    const { maxTotal } = raiseCap(ai);
+    const target = clampRaiseTarget(ai, state.currentBet + Math.max(state.minRaise, potRaise));
+    if (target >= maxTotal * 0.9) {
+      return made >= 0.9 ? maxTotal : 0; // 只有接近坚果才推满
+    }
+    return target;
+  }
+
+  /* ---------------- 翻牌前决策 ---------------- */
+  const MAX_PREFLOP_RAISES = 3; // 大盲 → open raise → 3-bet → 4-bet，到此封顶
+
+  function decidePreflop(ai, ctx) {
+    const prof = ctx.prof;
+    const cls = preflopClass(ai.cards);
+    const s = cls.strength;
+    const stackBB = ctx.stackBB;
+    const canCheck = ctx.toCall === 0;
+
+    if (ctx.raises === 0) {
+      // 首次主动加注：固定 2.5BB，每个前位跟注者 +1BB
+      const openTo = 2.5 * BB + ctx.limpers * BB;
+      let openProb;
+      if (cls.tier === "premium") openProb = 0.92;
+      else if (cls.tier === "strong") openProb = 0.7 + prof.aggr * 0.25;
+      else if (cls.tier === "medium") openProb = 0.4 + prof.aggr * 0.4;
+      else openProb = (ctx.inPosition ? 0.14 : 0.05) + prof.bluff * 0.15; // 边缘牌偶尔偷盲
+      openProb = clamp01(openProb * (1 - (prof.tight - 0.5) * 0.45));
+
+      if (stackBB <= 10 && cls.tier !== "weak" && Math.random() < 0.55 + prof.aggr * 0.3) {
+        return { action: "allin" }; // 短码推全下
+      }
+      if (Math.random() < openProb) {
+        const target = clampRaiseTarget(ai, openTo);
+        if (target >= ai.bet + ai.chips) {
+          return cls.tier === "premium" || cls.tier === "strong"
+            ? { action: "allin" }
+            : { action: canCheck ? "check" : "call" };
+        }
+        if (target <= ai.bet) return { action: canCheck ? "check" : "call" };
+        return { action: "raise", raiseTo: target };
+      }
+      // 不加注：中强牌跛入，边缘牌只在小盲补齐这类极便宜的情况入池
+      if (cls.tier === "medium" || cls.tier === "strong" || cls.tier === "premium") {
+        return { action: canCheck ? "check" : "call" };
+      }
+      if (ctx.toCall <= BB && Math.random() < 0.55) return { action: "call" };
+      return { action: canCheck ? "check" : "fold" };
+    }
+
+    // 面对加注
+    if (ctx.raises >= MAX_PREFLOP_RAISES) {
+      // 本街加注已封顶：绝不再互推，只有顶级牌还能跟
+      if (cls.tier === "premium" && ctx.potOdds <= 0.34) return { action: "call" };
+      if (cls.tier === "strong" && s >= 0.66 && ctx.potOdds <= 0.22) return { action: "call" };
+      return { action: "fold" };
+    }
+
+    if (stackBB <= 8) {
+      if (cls.tier === "premium") return { action: "allin" };
+      if (cls.tier === "strong" && Math.random() < 0.5) return { action: "allin" };
+      return ctx.potOdds <= 0.18 ? { action: "call" } : { action: "fold" };
+    }
+
+    if (ctx.raises >= 2) {
+      // 面对 3-bet 及以上：只有 QQ+ / AK 继续反加
+      if (cls.tier === "premium") {
+        if (ctx.raises === 2 && prof.aggr > 0.5 && Math.random() < 0.4 + prof.aggr * 0.3) {
+          const target = clampRaiseTarget(ai, state.currentBet * 2.3);
+          if (target >= ai.bet + ai.chips * 0.92) return { action: "allin" };
+          return { action: "raise", raiseTo: target };
+        }
+        if (ctx.toCall >= ai.chips) {
+          return cls.strength >= 0.86 ? { action: "allin" } : { action: "fold" };
+        }
+        return { action: "call" };
+      }
+      if (ctx.toCall >= ai.chips) return { action: "fold" };
+      if (cls.tier === "strong" && ctx.potOdds <= 0.26 && Math.random() < 0.5) return { action: "call" };
+      if (cls.tier === "medium" && ctx.potOdds <= 0.14 && Math.random() < 0.22) return { action: "call" };
+      return { action: "fold" };
+    }
+
+    // 面对首个 open raise
+    if (cls.tier === "premium") {
+      if (prof.aggr > 0.45 && Math.random() < 0.45 + prof.aggr * 0.3) {
+        const target = clampRaiseTarget(ai, state.currentBet * 3);
+        if (target >= ai.bet + ai.chips * 0.9) return { action: "allin" };
+        return { action: "raise", raiseTo: target };
+      }
+      return { action: "call" };
+    }
+    if (cls.tier === "strong") {
+      if (Math.random() < prof.aggr * 0.3) {
+        const target = clampRaiseTarget(ai, state.currentBet * 3);
+        if (target < ai.bet + ai.chips * 0.9) return { action: "raise", raiseTo: target };
+      }
+      return ctx.toCall <= ai.chips * 0.16 ? { action: "call" } : { action: "fold" };
+    }
+    if (cls.tier === "medium") {
+      if (prof.aggr > 0.62 && Math.random() < prof.bluff * 0.16) {
+        const target = clampRaiseTarget(ai, state.currentBet * 2.8);
+        if (target < ai.bet + ai.chips * 0.9) return { action: "raise", raiseTo: target };
+      }
+      // 位置越好、性格越松，越愿意用小成本看翻牌
+      const defend = 0.56 + (ctx.inPosition ? 0.16 : 0) + (0.5 - prof.tight) * 0.3;
+      if (ctx.toCall <= ai.chips * 0.12 && Math.random() < defend) return { action: "call" };
+      return { action: "fold" };
+    }
+    // 边缘牌：大盲 / 小盲便宜防守，偶尔偷
+    if (ctx.toCall <= BB * 1.5 && Math.random() < 0.45) return { action: "call" };
+    if (prof.aggr > 0.7 && Math.random() < prof.bluff * 0.1) {
+      const target = clampRaiseTarget(ai, state.currentBet * 2.8);
+      if (target < ai.bet + ai.chips * 0.9) return { action: "raise", raiseTo: target };
+    }
+    return { action: "fold" };
+  }
+
+  /* ---------------- 翻牌后决策 ---------------- */
+  function decidePostflop(ai, ctx) {
+    const prof = ctx.prof;
+    const board = state.board;
+    const texture = analyzeBoard(board);
+    const wet = texture.wetness;
+    const made = madeHandScore(ai.cards, board);
+    const draws = evaluateDraws(ai.cards, board);
+    const strength = postflopStrength(ai.cards, board);
+    const late = state.phase === "turn" || state.phase === "river";
+    const frac = boardBetFraction(wet);
+
+    const nutted = made >= 0.855;
+    const strongMade = made >= 0.6 && made < 0.855;
+    const marginal = made >= 0.42 && made < 0.6;
+    const strongDraw = draws.bonus >= 0.16;
+    const air = made < 0.32 && draws.bonus < 0.1;
+
+    if (ctx.toCall === 0) {
+      // 对手过牌后弃牌率极高 → 后位偷鸡加成
+      let bluffBoost = 0;
+      const checkedOpps = state.players.filter((p) => p.id !== ai.id && !p.folded && p.checkedThisStreet);
+      if (ctx.inPosition && checkedOpps.length > 0) {
+        const rates = checkedOpps.map((p) => opponentRead(p.id).foldRate);
+        const avg = rates.reduce((a, b) => a + b, 0) / rates.length;
+        bluffBoost = clamp01((avg - 0.42) * 0.55);
+      }
+
+      const size = Math.min(ai.chips, Math.max(BB, Math.round((state.pot * frac) / 10) * 10));
+
+      if (nutted) {
+        return Math.random() < 0.9 ? betAction(ai, size, made, true) : { action: "check" };
+      }
+      if (strongMade) {
+        // 顶对好踢脚 / 两对 / 三条 → 主动价值下注
+        if (Math.random() < 0.42 + prof.aggr * 0.5) return betAction(ai, size, made, true);
+        return { action: "check" };
+      }
+      if (strongDraw) {
+        // 强听牌半诈唬（与价值下注同一尺度，隐藏牌力）
+        const p = 0.18 + prof.aggr * 0.3 + prof.bluff * 0.35 + bluffBoost * 0.8;
+        if (Math.random() < p) return betAction(ai, size, made, true);
+        return { action: "check" };
+      }
+      if (marginal) {
+        // 边缘成牌：转牌 / 河牌优先过牌控池
+        if (late && Math.random() < 0.78) return { action: "check" };
+        if (Math.random() < 0.22 + prof.aggr * 0.2) {
+          return betAction(ai, Math.round((size * 0.6) / 10) * 10, made, true);
+        }
+        return { action: "check" };
+      }
+      // 纯空气牌：少量诈唬
+      const p = prof.bluff * (0.45 + bluffBoost * 1.6);
+      if (Math.random() < p) return betAction(ai, size, made, true);
+      return { action: "check" };
+    }
+
+    /* --- 面对下注 --- */
+    const read = ctx.lastAggressor >= 0 ? opponentRead(ctx.lastAggressor) : { caution: 0.35, foldRate: 0.4 };
+    let foldNeed = 0.32 + prof.tight * 0.15 + ctx.potOdds * 0.45;
+    const isBigBet = ctx.toCall > Math.max(BB, ctx.pot * 0.5);
+    if (isBigBet) {
+      foldNeed += 0.05;
+      foldNeed += read.caution * 0.14; // 对手极少下大注且摊牌强 → 更果断弃牌
+    }
+    foldNeed = Math.min(0.86, foldNeed);
+
+    // 全下压力：只有接近坚果才接
+    if (ctx.toCall >= ai.chips) {
+      if (strength >= 0.82 || nutted) return { action: "allin" };
+      return { action: "fold" };
+    }
+
+    // 本街已被加注过 → 只有接近坚果才继续加注
+    if ((nutted && ctx.raises <= 1) || (ctx.raises === 0 && made >= 0.76 && Math.random() < 0.32 + prof.aggr * 0.52)) {
+      const raiseTo = raiseFacingBet(ai, wet, ctx.toCall, made);
+      if (raiseTo > 0) return { action: "raise", raiseTo };
+    }
+
+    // 强听牌后位半诈唬加注
+    if (ctx.raises === 0 && strongDraw && ctx.inPosition) {
+      if (Math.random() < 0.16 + prof.aggr * 0.22 + read.foldRate * 0.3) {
+        const raiseTo = raiseFacingBet(ai, wet, ctx.toCall, made);
+        if (raiseTo > 0) return { action: "raise", raiseTo };
+      }
+    }
+
+    if (strength >= foldNeed) return { action: "call" };
+    if (draws.bonus >= 0.16 && ctx.potOdds <= 0.28 && strength >= foldNeed - 0.08) return { action: "call" };
+    if (marginal && !isBigBet && ctx.potOdds <= 0.18) return { action: "call" };
+    return { action: "fold" };
+  }
+
+  function computeAIAction(ai) {
+    if (!state) return { action: "check" };
+    syncStreetState();
+    const prof = ai.profile || FALLBACK_PROFILE;
+    const toCall = Math.max(0, state.currentBet - ai.bet);
+    const ctx = {
+      prof,
+      toCall,
+      pot: state.pot,
+      potOdds: toCall > 0 ? toCall / (state.pot + toCall) : 0,
+      stack: ai.chips,
+      stackBB: ai.chips / BB,
+      raises: state.raiseCountThisStreet || 0,
+      limpers: state.callCountThisStreet || 0,
+      street: state.phase,
+      inPosition: isInPosition(ai),
+      lastAggressor: typeof state.lastAggressorId === "number" ? state.lastAggressorId : -1,
+    };
+
+    let decision = state.phase === "preflop" ? decidePreflop(ai, ctx) : decidePostflop(ai, ctx);
+    if (!decision || typeof decision.action !== "string") decision = { action: "check" };
+    // 安全兜底：无注可跟时不弃牌、不空跟
+    if (ctx.toCall === 0) {
+      if (decision.action === "call" || decision.action === "fold") decision = { action: "check" };
+    }
+    return decision;
+  }
+
+  function decideAI(ai) {
+    const decision = computeAIAction(ai);
+    if (decision.action === "raise") applyAction(ai, "raise", decision.raiseTo || 0);
+    else applyAction(ai, decision.action);
+  }
+
+  /* =========================================================
      异步定时器与飞牌动画控制（支持重置/切换模式安全中断）
      ========================================================= */
   let state = null;
@@ -494,6 +1235,12 @@
       turnIndex: -1,
       phase: "idle", // idle | dealing | preflop | flop | turn | river | showdown | ended
       handNo: 0,
+      raiseCountThisStreet: 0,
+      callCountThisStreet: 0,
+      lastAggressorId: -1,
+      streetTag: "",
+      reads: {},
+      readOwners: {},
       revealAll: false,
       busy: false,
       message: "点击「开始牌局」入座（4人局） · 盲注 $10 / $20",
@@ -590,6 +1337,7 @@
 
       if (picked && picked.name !== oldName) {
         p.name = picked.name;
+        resetSeatReads(p.id); // 新换人补位 → 重置该座位的对手画像
         p.avatar = picked.avatar;
         p.profile = picked;
         const oldCard = el.seatsLayer.querySelector(`[data-seat="${p.id}"]`);
@@ -781,6 +1529,12 @@
   }
 
   function runShowdown() {
+    const contenders = state ? state.players.filter((p) => !p.folded).map((p) => p.id) : [];
+    runShowdownCore();
+    recordShowdown(contenders);
+  }
+
+  function runShowdownCore() {
     state.phase = "showdown";
     state.revealAll = true;
     state.turnIndex = -1;
@@ -852,7 +1606,22 @@
     render();
   }
 
+  /* 动作入口包装：先同步本街计数，再执行原动作，最后记录对手画像（不改动任何 UI / 音效 / 动画） */
   function applyAction(player, action, raiseTo = 0) {
+    if (!state || state.busy || !player) return;
+    syncStreetState();
+    const before = {
+      bet: player.bet,
+      pot: state.pot,
+      currentBet: state.currentBet,
+      toCall: Math.max(0, state.currentBet - player.bet),
+      phase: state.phase,
+    };
+    applyActionCore(player, action, raiseTo);
+    recordAction(player, action, before);
+  }
+
+  function applyActionCore(player, action, raiseTo = 0) {
     if (!state || state.busy) return;
     hideRaisePanel();
     const toCall = Math.max(0, state.currentBet - player.bet);
@@ -953,66 +1722,6 @@
       state.busy = false;
       decideAI(current);
     }, 760 + Math.random() * 420);
-  }
-
-  function decideAI(ai) {
-    const prof = ai.profile;
-    const toCall = Math.max(0, state.currentBet - ai.bet);
-    let strength = 0.4;
-
-    if (state.phase === "preflop") {
-      strength = preflopStrength(ai.cards);
-    } else {
-      const ev = evaluateBest([...ai.cards, ...state.board]);
-      const cat = ev ? ev.category : 0;
-      strength = Math.min(0.99, 0.22 + cat * 0.12 + Math.random() * 0.08);
-    }
-
-    const potOdds = toCall > 0 ? toCall / (state.pot + toCall) : 0;
-    const isBluffing = Math.random() < prof.bluff;
-    const effective = Math.min(0.99, strength + (isBluffing ? 0.24 : 0));
-
-    // 免费过牌
-    if (toCall === 0) {
-      if (effective > 0.62 && Math.random() < prof.aggr && ai.chips > BB) {
-        const betSize = Math.max(BB, Math.round((state.pot * (0.45 + Math.random() * 0.4)) / 10) * 10);
-        if (betSize >= ai.chips * 0.85) {
-          applyAction(ai, "allin");
-        } else {
-          applyAction(ai, "raise", ai.bet + betSize);
-        }
-      } else {
-        applyAction(ai, "check");
-      }
-      return;
-    }
-
-    // 面对下注
-    const threshold = prof.tight * 0.55 + potOdds * 0.65;
-    if (effective < threshold && !isBluffing) {
-      applyAction(ai, "fold");
-      return;
-    }
-
-    if (toCall >= ai.chips) {
-      if (effective >= 0.66) {
-        applyAction(ai, "allin");
-      } else {
-        applyAction(ai, "fold");
-      }
-      return;
-    }
-
-    if (effective > 0.74 && Math.random() < prof.aggr * 0.75) {
-      const raiseTo = state.currentBet + Math.max(state.minRaise, Math.round((state.pot * 0.6) / 10) * 10);
-      if (raiseTo >= ai.bet + ai.chips) {
-        applyAction(ai, "allin");
-      } else {
-        applyAction(ai, "raise", raiseTo);
-      }
-    } else {
-      applyAction(ai, "call");
-    }
   }
 
   /* =========================================================
