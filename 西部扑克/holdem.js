@@ -730,6 +730,7 @@
       preflopActions: 0,
       preflopRaises: 0,
       postflopActions: 0,
+      postflopBets: 0,
       bigBets: 0,
       facedBet: 0,
       foldedToBet: 0,
@@ -760,21 +761,29 @@
 
   function opponentRead(seatId) {
     if (seatId === null || seatId === undefined || seatId < 0) {
-      return { caution: 0.35, foldRate: 0.4, bigBetRate: 0.3, showdown: 0.55, hands: 0 };
+      return { caution: 0.35, foldRate: 0.4, bigBetRate: 0.3, showdown: 0.55, hands: 0, aggressionFreq: 0.25, bluffCatcherBoost: 0 };
     }
     const r = readFor(seatId);
     const hands = r.hands || 0;
     const bigBetRate = r.postflopActions > 0 ? r.bigBets / r.postflopActions : 0.3;
     const foldRate = r.facedBet > 0 ? r.foldedToBet / r.facedBet : 0.4;
     const showdown = r.showdowns > 0 ? r.showdownSum / r.showdowns : 0.55;
+    // 翻牌后开火率：主动下注/加注占其翻牌后全部动作的比例
+    const aggressionFreq = r.postflopActions > 0 ? r.postflopBets / r.postflopActions : 0.25;
 
     let caution = 0.35;
+    let bluffCatcherBoost = 0;
     if (hands >= 3) {
       if (bigBetRate < 0.18) caution += 0.22; // 极少下大注
       if (showdown >= 0.62) caution += 0.2; // 摊牌几乎全是强牌
       if (bigBetRate > 0.45 && showdown < 0.5) caution -= 0.22; // 爱诈唬的疯子，放宽
+      if (aggressionFreq > 0.38) {
+        // 高频开火 → 大概率在偷鸡，大幅下调谨慎度并给出抓鸡加成
+        caution -= 0.28;
+        bluffCatcherBoost = clamp01((aggressionFreq - 0.35) * 0.7);
+      }
     }
-    return { caution: clamp01(caution), foldRate, bigBetRate, showdown, hands };
+    return { caution: clamp01(caution), foldRate, bigBetRate, showdown, hands, aggressionFreq, bluffCatcherBoost };
   }
 
   /* 当前街下注动作跟踪（加注次数、跟注人数、谁在最后加注） */
@@ -820,6 +829,7 @@
       if (action === "fold") r.foldedToBet += 1;
     }
     r.postflopActions += 1;
+    if (raised) r.postflopBets += 1; // 翻牌后主动下注 / 加注计数（用于识别高频开火）
     if (raised && before.pot > 0 && added >= before.pot * 0.5) r.bigBets += 1; // 大注频率
   }
 
@@ -1002,12 +1012,13 @@
         if (target < ai.bet + ai.chips * 0.9) return { action: "raise", raiseTo: target };
       }
       // 位置越好、性格越松，越愿意用小成本看翻牌
-      const defend = 0.56 + (ctx.inPosition ? 0.16 : 0) + (0.5 - prof.tight) * 0.3;
-      if (ctx.toCall <= ai.chips * 0.12 && Math.random() < defend) return { action: "call" };
+      const defend = 0.66 + (ctx.inPosition ? 0.16 : 0) + (0.5 - prof.tight) * 0.3;
+      if (ctx.toCall <= ai.chips * 0.16 && Math.random() < defend) return { action: "call" };
       return { action: "fold" };
     }
-    // 边缘牌：大盲 / 小盲便宜防守，偶尔偷
-    if (ctx.toCall <= BB * 1.5 && Math.random() < 0.45) return { action: "call" };
+    // 边缘牌：大盲 / 小盲便宜防守，偶尔偷（面对小额加注放宽防守，避免一加就全跑）
+    const weakDefend = 0.68 + (ctx.inPosition ? 0.08 : 0);
+    if (ctx.toCall <= BB * 1.5 && Math.random() < weakDefend) return { action: "call" };
     if (prof.aggr > 0.7 && Math.random() < prof.bluff * 0.1) {
       const target = clampRaiseTarget(ai, state.currentBet * 2.8);
       if (target < ai.bet + ai.chips * 0.9) return { action: "raise", raiseTo: target };
@@ -1074,13 +1085,17 @@
     }
 
     /* --- 面对下注 --- */
-    const read = ctx.lastAggressor >= 0 ? opponentRead(ctx.lastAggressor) : { caution: 0.35, foldRate: 0.4 };
-    let foldNeed = 0.32 + prof.tight * 0.15 + ctx.potOdds * 0.45;
+    const read = ctx.lastAggressor >= 0 ? opponentRead(ctx.lastAggressor) : { caution: 0.35, foldRate: 0.4, bluffCatcherBoost: 0 };
+    // 翻牌圈 / 转牌圈降低弃牌门槛（顶对几乎必跟一枪），河牌圈维持高谨慎度
+    const foldBase = state.phase === "river" ? 0.33 : 0.23;
+    let foldNeed = foldBase + prof.tight * 0.15 + ctx.potOdds * 0.45;
     const isBigBet = ctx.toCall > Math.max(BB, ctx.pot * 0.5);
     if (isBigBet) {
       foldNeed += 0.05;
       foldNeed += read.caution * 0.14; // 对手极少下大注且摊牌强 → 更果断弃牌
     }
+    // 抓鸡加成：对手翻牌后高频开火（疑似偷鸡）→ 大幅下调弃牌门槛
+    foldNeed -= (read.bluffCatcherBoost || 0) * 0.22;
     foldNeed = Math.min(0.86, foldNeed);
 
     // 全下压力：只有接近坚果才接
@@ -1104,8 +1119,8 @@
     }
 
     if (strength >= foldNeed) return { action: "call" };
-    if (draws.bonus >= 0.16 && ctx.potOdds <= 0.28 && strength >= foldNeed - 0.08) return { action: "call" };
-    if (marginal && !isBigBet && ctx.potOdds <= 0.18) return { action: "call" };
+    if (draws.bonus >= 0.16 && ctx.potOdds <= 0.36 && strength >= foldNeed - 0.14) return { action: "call" };
+    if (marginal && !isBigBet && ctx.potOdds <= 0.32) return { action: "call" };
     return { action: "fold" };
   }
 
