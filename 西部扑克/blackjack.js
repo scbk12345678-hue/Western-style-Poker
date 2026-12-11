@@ -27,11 +27,9 @@
 
   let el = {};
   let state = null;
-  let gen = 0;
   const timers = new Map();
   let bound = false;
   let sound = null;
-  let toastTimer = null;
 
   /* ===== 异步与定时器管理 ===== */
   function sleep(ms) {
@@ -65,11 +63,9 @@
   }
 
   function showToast(msg, duration = 3000) {
-    if (!el.toastBanner) return;
-    el.toastBanner.textContent = msg;
-    el.toastBanner.classList.add("show");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.toastBanner.classList.remove("show"), duration);
+    if (window.CasinoShell && typeof window.CasinoShell.toast === "function") {
+      window.CasinoShell.toast(msg, duration);
+    }
   }
 
   function getCardPoint(card) {
@@ -146,7 +142,7 @@
     updateShoeUI();
 
     if (announce) {
-      sound.playShuffle();
+      sound && sound.playShuffle();
       showToast("牌库剩余不足 20%，已自动重新洗牌（6副牌 / 312张）", 3400);
     }
   }
@@ -223,7 +219,7 @@
       slot.classList.add("dealing-init");
 
       void slot.offsetWidth;
-      sound.playCardSlide();
+      sound && sound.playCardSlide();
 
       slot.classList.remove("dealing-init");
       slot.classList.add("dealing-animate");
@@ -231,7 +227,7 @@
       await sleep(540);
       slot.classList.remove("dealing-animate");
     } else {
-      sound.playCardSlide();
+      sound && sound.playCardSlide();
       slot.classList.add("card-enter");
       await sleep(380);
       slot.classList.remove("card-enter");
@@ -296,8 +292,9 @@
     }
 
     if (state.dealerHoleHidden) {
-      const upVal = getCardPoint(state.dealerCards[0]);
-      el.dealerScore.textContent = `${upVal} + ?`;
+      const upCard = state.dealerCards[0];
+      const upText = upCard.rank === "A" ? "A" : String(getCardPoint(upCard));
+      el.dealerScore.textContent = `${upText} + ?`;
       el.dealerScore.className = "score-badge";
       return;
     }
@@ -371,6 +368,8 @@
     if (state.phase === "player") {
       const hand = state.playerHands[state.activeHandIndex];
       const canAct = !state.isBusy && hand && !hand.stood;
+      const handEval = hand ? evaluateHand(hand.cards, hand.isSplit) : null;
+      const canHit = canAct && (!handEval || handEval.total < 21);
       const canDouble = canAct && hand.cards.length === 2 && !hand.doubled && state.bankroll >= hand.bet;
       const canSplit =
         canAct &&
@@ -379,8 +378,9 @@
         getCardPoint(hand.cards[0]) === getCardPoint(hand.cards[1]) &&
         state.bankroll >= hand.bet;
 
-      el.hitBtn.disabled = !canAct;
-      el.standBtn.disabled = !canAct;
+      el.hitBtn.disabled = !canHit;
+      // 已停牌的手牌仍保留「停牌」可用，当作「继续」用，作为推进逻辑的第二道保险
+      el.standBtn.disabled = !canAct && !(hand && hand.stood);
       el.doubleBtn.disabled = !canDouble;
       el.splitBtn.disabled = !canSplit;
     }
@@ -410,7 +410,7 @@
     }
     state.bankroll -= value;
     state.betChips.push(value);
-    sound.playChip(value * 0.4);
+    sound && sound.playChip(value * 0.4);
     syncUI(false);
   }
 
@@ -419,7 +419,7 @@
     const [removed] = state.betChips.splice(index, 1);
     if (removed !== undefined) {
       state.bankroll += removed;
-      sound.playChip(-300);
+      sound && sound.playChip(-300);
       syncUI(false);
     }
   }
@@ -428,7 +428,7 @@
     if (state.phase !== "betting" || state.isBusy || state.betChips.length === 0) return;
     state.bankroll += getCurrentBetTotal();
     state.betChips = [];
-    sound.playChip(-400);
+    sound && sound.playChip(-400);
     syncUI(false);
   }
 
@@ -442,7 +442,7 @@
     }
     state.bankroll -= needed;
     state.betChips = [...state.lastBetChips];
-    sound.playChip(120);
+    sound && sound.playChip(120);
     syncUI(false);
   }
 
@@ -515,7 +515,7 @@
     state.dealerHoleHidden = false;
     const holeInner = el.dealerCards.querySelectorAll(".card-inner")[1];
     if (holeInner) {
-      sound.playCardFlip();
+      sound && sound.playCardFlip();
       holeInner.classList.remove("is-flipped");
       await sleep(720);
     }
@@ -537,7 +537,7 @@
     renderPlayerHands();
 
     if (evalRes.isBust || evalRes.total === 21) {
-      if (evalRes.isBust) sound.playLose();
+      if (evalRes.isBust) sound && sound.playLose();
       hand.stood = true;
       await sleep(480);
       await advanceToNextHandOrDealer();
@@ -564,7 +564,7 @@
     state.bankroll -= hand.bet;
     hand.bet *= 2;
     hand.doubled = true;
-    sound.playChip(200);
+    sound && sound.playChip(200);
     renderBankrollAndBet();
     updateActionButtons();
 
@@ -574,7 +574,7 @@
 
     hand.stood = true;
     const evalRes = evaluateHand(hand.cards, hand.isSplit);
-    if (evalRes.isBust) sound.playLose();
+    if (evalRes.isBust) sound && sound.playLose();
     renderPlayerHands();
 
     await sleep(500);
@@ -595,7 +595,7 @@
 
     state.isBusy = true;
     state.bankroll -= hand.bet;
-    sound.playChip(160);
+    sound && sound.playChip(160);
 
     const [c1, c2] = hand.cards;
     const handA = { cards: [c1], bet: hand.bet, isSplit: true, doubled: false, stood: false, result: null, resultLabel: "" };
@@ -614,13 +614,29 @@
     renderPlayerHands();
     await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex + 1} .card-slot:last-child`));
 
+    if (evaluateHand(handA.cards, true).total === 21) handA.stood = true;
+    if (evaluateHand(handB.cards, true).total === 21) handB.stood = true;
+
+    if (handA.stood) {
+      await advanceToNextHandOrDealer();
+      return;
+    }
+
     el.roundMessage.textContent = `已分牌！请先操作第 ${state.activeHandIndex + 1} 手牌`;
     state.isBusy = false;
     updateActionButtons();
   }
 
   async function advanceToNextHandOrDealer() {
-    const nextIdx = state.activeHandIndex + 1;
+    // 跳过已停牌 / 已爆牌的手牌：分牌后会自动停牌，可能出现「轮到一手已经 stood 的牌」，
+    // 那种手牌没有可执行的动作（四颗按钮全灰），必须直接跳过，否则回合永远推不到庄家。
+    let nextIdx = state.activeHandIndex + 1;
+    while (nextIdx < state.playerHands.length) {
+      const h = state.playerHands[nextIdx];
+      if (!h.stood && !evaluateHand(h.cards, h.isSplit).isBust) break;
+      nextIdx += 1;
+    }
+
     if (nextIdx < state.playerHands.length) {
       state.activeHandIndex = nextIdx;
       state.isBusy = false;
@@ -704,9 +720,9 @@
     state.bankroll += totalReturn;
     const netProfit = totalReturn - totalWagered;
 
-    if (hasBlackjackWin) sound.playBlackjack();
-    else if (hasNormalWin && netProfit > 0) sound.playWin();
-    else if (netProfit < 0) sound.playLose();
+    if (hasBlackjackWin) sound && sound.playBlackjack();
+    else if (hasNormalWin && netProfit > 0) sound && sound.playWin();
+    else if (netProfit < 0) sound && sound.playLose();
 
     if (netProfit > 0) {
       el.roundMessage.textContent = `本局净赢 ${formatMoney(netProfit)}！点击「再来一局」继续`;
@@ -791,7 +807,6 @@
 
   /* ===== 对外接口 ===== */
   function init() {
-    gen++;
     sound = window.CasinoSound;
     cacheEls();
     bindEvents();
@@ -803,9 +818,7 @@
   }
 
   function destroy() {
-    gen++;
     abortPending();
-    clearTimeout(toastTimer);
 
     // 清空桌面动态内容
     if (el.dealerCards) el.dealerCards.innerHTML = "";

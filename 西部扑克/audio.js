@@ -46,7 +46,7 @@ class SoundEngine {
     }
     const ctx = this.ctx;
 
-    if (ctx.state === "suspended") {
+    if (ctx.state !== "running" && ctx.state !== "closed") {
       const p = ctx.resume();
       if (p && typeof p.then === "function") {
         p.then(() => this.primeSilence(ctx)).catch(() => {});
@@ -77,7 +77,7 @@ class SoundEngine {
     if (this.muted) return null;
     const ctx = this.unlock();
     if (!ctx) return null;
-    if (ctx.state === "suspended") {
+    if (ctx.state !== "running" && ctx.state !== "closed") {
       const p = ctx.resume();
       if (p && typeof p.catch === "function") p.catch(() => {});
     }
@@ -91,13 +91,8 @@ class SoundEngine {
     return this.muted;
   }
 
-  /** 发牌滑行声：带通滤波白噪声 + 轻柔落桌低频 */
-  playCardSlide() {
-    const ctx = this.ensureContext();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    // 纸牌滑过绒布的沙沙声
+  /** 在指定 AudioContext 时间点调度一次发牌滑行声 */
+  playCardSlideAt(ctx, startTime) {
     const duration = 0.14;
     const bufferSize = Math.floor(ctx.sampleRate * duration);
     const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -111,33 +106,39 @@ class SoundEngine {
 
     const filter = ctx.createBiquadFilter();
     filter.type = "bandpass";
-    filter.frequency.setValueAtTime(1800, now);
-    filter.frequency.exponentialRampToValueAtTime(900, now + duration);
+    filter.frequency.setValueAtTime(1800, startTime);
+    filter.frequency.exponentialRampToValueAtTime(900, startTime + duration);
     filter.Q.value = 1.6;
 
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.22, now + 0.025);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    gain.gain.setValueAtTime(0.001, startTime);
+    gain.gain.linearRampToValueAtTime(0.22, startTime + 0.025);
+    gain.gain.exponentialRampToValueAtTime(0.001, startTime + duration);
 
     noise.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
-    noise.start(now);
+    noise.start(startTime);
 
-    // 落桌轻响
     const thud = ctx.createOscillator();
     const thudGain = ctx.createGain();
     thud.type = "sine";
-    thud.frequency.setValueAtTime(135, now + 0.07);
-    thud.frequency.exponentialRampToValueAtTime(55, now + 0.13);
-    thudGain.gain.setValueAtTime(0.08, now + 0.07);
-    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    thud.frequency.setValueAtTime(135, startTime + 0.07);
+    thud.frequency.exponentialRampToValueAtTime(55, startTime + 0.13);
+    thudGain.gain.setValueAtTime(0.08, startTime + 0.07);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.14);
 
     thud.connect(thudGain);
     thudGain.connect(ctx.destination);
-    thud.start(now + 0.07);
-    thud.stop(now + 0.15);
+    thud.start(startTime + 0.07);
+    thud.stop(startTime + 0.15);
+  }
+
+  /** 发牌滑行声：带通滤波白噪声 + 轻柔落桌低频 */
+  playCardSlide() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    this.playCardSlideAt(ctx, ctx.currentTime);
   }
 
   /** 兼容德州扑克模块的发牌音效调用 */
@@ -215,8 +216,9 @@ class SoundEngine {
   playShuffle() {
     const ctx = this.ensureContext();
     if (!ctx) return;
+    const base = ctx.currentTime;
     for (let i = 0; i < 7; i++) {
-      setTimeout(() => this.playCardSlide(), i * 48);
+      this.playCardSlideAt(ctx, base + i * 0.048);
     }
   }
 
