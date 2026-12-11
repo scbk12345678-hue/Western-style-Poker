@@ -942,11 +942,11 @@
 
     let caution = 0.35;
     let bluffCatcherBoost = 0;
-    if (hands >= 3) {
-      if (bigBetRate < 0.18) caution += 0.22; // 极少下大注
-      if (showdown >= 0.62) caution += 0.2; // 摊牌几乎全是强牌
-      if (bigBetRate > 0.45 && showdown < 0.5) caution -= 0.22; // 爱诈唬的疯子，放宽
-      if (aggressionFreq > 0.38) {
+    if (hands >= 8) {
+      if (r.postflopActions >= 5 && bigBetRate < 0.18) caution += 0.22; // 极少下大注
+      if (r.showdowns >= 2 && showdown >= 0.62) caution += 0.2; // 摊牌几乎全是强牌
+      if (r.postflopActions >= 5 && r.showdowns >= 2 && bigBetRate > 0.45 && showdown < 0.5) caution -= 0.22; // 爱诈唬的疯子，放宽
+      if (r.postflopActions >= 5 && aggressionFreq > 0.38) {
         // 高频开火 → 大概率在偷鸡，大幅下调谨慎度并给出抓鸡加成
         caution -= 0.28;
         bluffCatcherBoost = clamp01((aggressionFreq - 0.35) * 0.7);
@@ -1037,6 +1037,22 @@
     return order;
   }
 
+  /* 翻牌前行动顺序：大盲后一位（UTG）在最前，与 positionOrder 的翻后顺序不同 */
+  function preflopOrder() {
+    const order = [];
+    if (!state) return order;
+    const n = state.players.length;
+    const sb = nextSeat(state.dealerIndex, () => true);
+    const bb = nextSeat(sb, () => true);
+    const first = nextSeat(bb, (p) => canAct(p));
+    if (first < 0) return order;
+    for (let k = 0; k < n; k++) {
+      const idx = (first + k) % n;
+      if (canAct(state.players[idx])) order.push(idx);
+    }
+    return order;
+  }
+
   function isInPosition(ai) {
     const order = positionOrder();
     if (!order.length) return false;
@@ -1096,14 +1112,15 @@
   const MAX_PREFLOP_RAISES = 3; // 大盲 → open raise → 3-bet → 4-bet，到此封顶
 
   const MONTE_CARLO_STYLES = {
-    WITCHER: { callMargin: 0.02, airBluff: 0.15, valueMargin: 0.22 },
-    COURIER: { callMargin: -0.02, airBluff: 0.28, valueMargin: 0.17 },
-    DRAGON: { callMargin: 0.0, airBluff: 0.04, valueMargin: 0.22 },
+    WITCHER: { callMargin: 0.04, airBluff: 0.15, valueMargin: 0.22 },
+    COURIER: { callMargin: 0.01, airBluff: 0.28, valueMargin: 0.17 },
+    DRAGON: { callMargin: 0.03, airBluff: 0.04, valueMargin: 0.22 },
   };
 
   function decideMonteCarlo(ai, ctx) {
     const prof = ctx.prof;
     const style = MONTE_CARLO_STYLES[prof.mcStyle] || MONTE_CARLO_STYLES.WITCHER;
+    const airBluffProb = prof.bluff ?? style.airBluff;
     const board = state.board;
     const oppCount = Math.max(1, ctx.activeCount - 1);
     const mcRuns = Math.max(240, 420 - oppCount * 30);
@@ -1113,7 +1130,20 @@
     const frac = boardBetFraction(wet);
     const size = Math.min(ai.chips, Math.max(BB, Math.round((state.pot * frac) / 10) * 10));
     const fairShare = 1 / Math.max(2, ctx.activeCount);
-    const tightAdj = (prof.tight - 0.5) * 0.3; // 单一风格系数：越紧，进池/加注门槛越高
+    const tightAdj = (prof.tight - 0.5) * 0.22; // 性格紧度修正
+    const priorPot = Math.max(0, ctx.pot - ctx.toCall);
+    const sizeFactor = canCheck ? 0 : clamp01((ctx.toCall / Math.max(BB, priorPot) - 0.33) / 0.67);
+    const read =
+      ctx.lastAggressor >= 0
+        ? opponentRead(ctx.lastAggressor)
+        : { caution: 0.35, foldRate: 0.4, bluffCatcherBoost: 0 };
+
+    // 蒙特卡洛默认对手全随机；面对加注/下注时对手范围明显收窄，需对原始胜率做范围折减
+    const rawDiscount = canCheck
+      ? 0
+      : 0.05 + 0.07 * sizeFactor + 0.04 * Math.min(2, ctx.raises) + (read.caution - 0.35) * 0.14 - (read.bluffCatcherBoost || 0) * 0.12;
+    const rangeDiscount = Math.min(0.14, Math.max(0, rawDiscount));
+    const effectiveEq = clamp01(eq - rangeDiscount);
     const callNeed = ctx.potOdds + style.callMargin;
     const pass = () => ({ action: canCheck ? "check" : "fold" });
     const call = () => {
@@ -1122,22 +1152,20 @@
     };
 
     if (state.phase === "preflop") {
-      // 后面还没行动的人数占比（0 = 关池位置，1 = 最前位），用来按位置收紧
+      const cls = preflopClass(ai.cards);
       const behind = Math.max(0, ctx.activeCount - 1 - ctx.limpers - ctx.raises);
       const behindRatio = behind / Math.max(1, ctx.activeCount - 1);
       const bigBet = ctx.toCall > 3.5 * BB;
-      // 进池门槛：以多路公平份额为基准 + 位置/性格微调（不再直接拿绝对底池赔率比）
-      const openNeed = fairShare * 1.05 + (behindRatio - 0.5) * 0.03 + tightAdj;
-      // 加注门槛必须高于进池门槛，并随本街加注次数明显收紧（open < 3-bet < 4-bet）
-      let raiseNeed = Math.max(0.26, openNeed + 0.03 + 0.06 * ctx.raises);
+      // 进池门槛按多路公平份额自适应（兼容 4 人桌与 6 人桌）
+      const openNeed = fairShare * 1.02 + (behindRatio - 0.5) * 0.03 + tightAdj;
+      let raiseNeed = Math.max(fairShare * 1.25, openNeed + 0.02 + 0.05 * ctx.raises);
       let preflopCallNeed = openNeed;
-      // 大额 3-bet / 全下：跟注回到底池赔率，加注门槛必须同时高于它，避免"能加不能跟"
       if (bigBet) {
         preflopCallNeed = Math.max(openNeed, ctx.potOdds + style.callMargin);
-        raiseNeed = Math.max(raiseNeed, preflopCallNeed + 0.06);
+        raiseNeed = Math.max(raiseNeed, preflopCallNeed + 0.05);
       }
-      const highEquity = eq >= raiseNeed;
-      const veryHighEquity = eq >= Math.max(0.45, fairShare + 0.24);
+      const highEquity = eq >= raiseNeed || cls.tier === "premium" || (ctx.raises === 0 && cls.tier === "strong");
+      const veryHighEquity = cls.tier === "premium" || eq >= Math.max(0.36, fairShare * 2.1);
       const canRaise = ctx.raises < MAX_PREFLOP_RAISES && !ai.raiseLocked;
 
       if (canRaise && highEquity) {
@@ -1164,9 +1192,10 @@
     const draws = evaluateDraws(ai.cards, board);
     const strongDraw = draws.bonus >= 0.16;
     const air = made < 0.32 && draws.bonus < 0.1;
+    const deepSinglePair = ctx.spr >= 7 && made >= 0.36 && made < 0.75 && draws.bonus < 0.16;
+    const isBigBet = !canCheck && ctx.toCall > Math.max(BB, priorPot * 0.5);
     const headsUpInPosition = ctx.activeCount === 2 && ctx.inPosition;
     const canRaise = ctx.raises <= 1 && !ai.raiseLocked;
-    // 无人下注时以当前人数公平胜率为基准，避免把空气牌误判为价值下注
     const postflopValueNeed = canCheck
       ? fairShare + style.valueMargin * 0.65
       : ctx.potOdds + style.valueMargin;
@@ -1188,50 +1217,71 @@
         }
         return Math.random() < 0.85 ? betAction(ai, size, made, true) : { action: "check" };
       }
-      if (prof.mcStyle === "COURIER" && strongDraw && made < 0.65) {
-        if (Math.random() < clamp01(0.45 + prof.aggr * 0.28)) {
-          return betAction(ai, size, made, true);
-        }
-        return { action: "check" };
-      }
       if (eq >= postflopValueNeed) {
         const valueProb = clamp01(0.45 + prof.aggr * 0.5);
         if (Math.random() < valueProb) return betAction(ai, size, made, true);
         return { action: "check" };
       }
-      if (headsUpInPosition && air && Math.random() < style.airBluff) {
+      if (strongDraw && made < 0.65) {
+        const semiBluffProb =
+          prof.mcStyle === "COURIER"
+            ? clamp01(0.55 + prof.aggr * 0.25)
+            : prof.mcStyle === "DRAGON"
+              ? (draws.bonus >= 0.26 ? 0.55 : 0.38)
+              : clamp01(0.38 + prof.aggr * 0.25);
+        if (Math.random() < semiBluffProb) {
+          return betAction(ai, size, made, true);
+        }
+        return { action: "check" };
+      }
+      if (headsUpInPosition && air && Math.random() < airBluffProb) {
         return betAction(ai, size, made, true);
       }
       return { action: "check" };
     }
 
+    // 深筹码单对面对连续大额加注，避免被两对/暗三条清空
+    if (deepSinglePair && (ctx.toCall >= ai.chips || (ctx.raises >= 2 && isBigBet))) {
+      return { action: "fold" };
+    }
+    // 河牌圈纯空气面对非微小下注直接弃牌，避免盲目抓鸡
+    if (state.phase === "river" && made < 0.35 && ctx.toCall > BB && (read.bluffCatcherBoost || 0) < 0.12) {
+      return { action: "fold" };
+    }
+
     if (canRaise) {
-      if (prof.mcStyle === "DRAGON" && eq >= Math.max(0.65, postflopValueNeed)) {
+      if (prof.mcStyle === "DRAGON" && effectiveEq >= Math.max(0.62, postflopValueNeed)) {
         if (Math.random() < 0.82) {
-          if (ctx.toCall >= ai.chips * 0.7 || (ctx.spr <= 2.2 && eq >= 0.75)) {
+          if ((ctx.toCall >= ai.chips * 0.7 && made >= 0.76) || (ctx.spr <= 2.2 && effectiveEq >= 0.72)) {
             return { action: "allin" };
           }
           const dragonRaise = postflopRaise();
           if (dragonRaise) return dragonRaise;
         }
-      } else if (prof.mcStyle === "COURIER" && strongDraw && made < 0.65) {
-        if (Math.random() < clamp01(0.32 + prof.aggr * 0.25)) {
-          const drawRaise = postflopRaise();
-          if (drawRaise) return drawRaise;
-        }
-      } else if (eq >= postflopValueNeed) {
+      } else if (effectiveEq >= postflopValueNeed) {
         const raiseProb = clamp01(0.25 + prof.aggr * 0.55);
         if (Math.random() < raiseProb) {
           const valueRaise = postflopRaise();
           if (valueRaise) return valueRaise;
         }
-      } else if (headsUpInPosition && air && Math.random() < style.airBluff * 0.35) {
+      } else if (strongDraw && made < 0.65) {
+        const drawRaiseProb =
+          prof.mcStyle === "COURIER"
+            ? clamp01(0.36 + prof.aggr * 0.25)
+            : prof.mcStyle === "DRAGON"
+              ? (draws.bonus >= 0.26 ? 0.32 : 0.16)
+              : clamp01(0.24 + prof.aggr * 0.2);
+        if (Math.random() < drawRaiseProb) {
+          const drawRaise = postflopRaise();
+          if (drawRaise) return drawRaise;
+        }
+      } else if (headsUpInPosition && air && Math.random() < airBluffProb * 0.35) {
         const bluffRaise = postflopRaise();
         if (bluffRaise) return bluffRaise;
       }
     }
 
-    return eq >= callNeed ? call() : pass();
+    return effectiveEq >= callNeed ? call() : pass();
   }
 
   function decidePreflop(ai, ctx) {
@@ -1264,11 +1314,17 @@
         if (target <= ai.bet) return { action: canCheck ? "check" : "call" };
         return { action: "raise", raiseTo: target };
       }
-      // 不加注：中强牌跛入，边缘牌只在小盲补齐这类极便宜的情况入池
+      // 不加注：中强牌跛入，边缘牌只在该价位足够便宜、且身后人少时补齐
       if (cls.tier === "medium" || cls.tier === "strong" || cls.tier === "premium") {
         return { action: canCheck ? "check" : "call" };
       }
-      if (ctx.toCall <= BB && Math.random() < 0.55) return { action: "call" };
+      if (ctx.toCall <= BB) {
+        const order = preflopOrder(); // 翻前顺序：UTG 在最前，小盲/大盲在最后
+        const myIdx = order.indexOf(state.players.findIndex((p) => p.id === ai.id));
+        const behind = myIdx < 0 ? 1 : Math.max(0, order.length - 1 - myIdx);
+        const limpProb = clamp01(0.55 - behind * 0.1 + ctx.limpers * 0.08 + (0.5 - prof.tight) * 0.3);
+        if (Math.random() < limpProb) return { action: "call" };
+      }
       return { action: canCheck ? "check" : "fold" };
     }
 
@@ -1286,9 +1342,14 @@
     }
 
     if (stackBB <= 8) {
-      if (cls.tier === "premium") return { action: "allin" };
-      if (cls.tier === "strong" && Math.random() < 0.5) return { action: "allin" };
-      return ctx.potOdds <= 0.18 ? { action: "call" } : { action: "fold" };
+      if (cls.tier === "premium" || cls.tier === "strong") return { action: "allin" };
+      if (cls.tier === "medium") {
+        if (ctx.raises <= 1 && Math.random() < 0.55 + (ctx.inPosition ? 0.15 : 0)) {
+          return { action: "allin" };
+        }
+        return ctx.potOdds <= 0.3 ? { action: "call" } : { action: "fold" };
+      }
+      return ctx.potOdds <= 0.22 ? { action: "call" } : { action: "fold" };
     }
 
     if (ctx.raises >= 2) {
@@ -1304,7 +1365,11 @@
         }
         return { action: "call" };
       }
-      if (ctx.toCall >= ai.chips) return { action: "fold" };
+      if (ctx.toCall >= ai.chips) {
+        // 短码跟全下：跟注额相对底池极便宜时按赔率跟，不做无脑弃牌
+        if (ctx.potOdds <= 0.14 && s >= ctx.potOdds + 0.02) return { action: "allin" };
+        return { action: "fold" };
+      }
       if (cls.tier === "strong" && ctx.potOdds <= 0.26 && Math.random() < 0.5) return { action: "call" };
       if (cls.tier === "medium" && ctx.potOdds <= 0.14 && Math.random() < 0.22) return { action: "call" };
       return { action: "fold" };
@@ -1336,8 +1401,8 @@
       if (ctx.toCall <= ai.chips * 0.16 && Math.random() < defend) return { action: "call" };
       return { action: "fold" };
     }
-    // 边缘牌：大盲 / 小盲便宜防守，偶尔偷（面对小额加注放宽防守，避免一加就全跑）
-    const weakDefend = 0.68 + (ctx.inPosition ? 0.08 : 0);
+    // 边缘牌：大盲 / 小盲便宜防守，按性格紧度控制跟注频率
+    const weakDefend = clamp01(0.45 + (ctx.inPosition ? 0.1 : 0) + (0.5 - prof.tight) * 0.75);
     if (ctx.toCall <= BB * 1.5 && Math.random() < weakDefend) return { action: "call" };
     if (prof.aggr > 0.7 && Math.random() < prof.bluff * 0.1) {
       const target = clampRaiseTarget(ai, state.currentBet * 2.8);
@@ -1351,6 +1416,19 @@
     const prof = ctx.prof;
     const board = state.board;
     const texture = analyzeBoard(board);
+    // 危险公共牌面：3 张以上同花，或公共牌已出现 4 张成顺窗口
+    const boardVals = [...rankSetOf(board)].sort((a, b) => a - b);
+    let fourToStraight = false;
+    for (let i = 0; i + 3 < boardVals.length; i++) {
+      if (boardVals[i + 3] - boardVals[i] <= 4) {
+        fourToStraight = true;
+        break;
+      }
+    }
+    const scaryBoard = texture.monotone || fourToStraight;
+    // 致命牌面：公共牌已有 4 张同花（一张牌即成花）或 4 张成顺窗口，
+    // 此时对子/两对/三条基本只剩听葫芦，不接全下
+    const deadlyBoard = texture.suitMax >= 4 || fourToStraight;
     const wet = texture.wetness;
     const made = madeHandScore(ai.cards, board);
     const draws = evaluateDraws(ai.cards, board);
@@ -1364,7 +1442,9 @@
     const strongDraw = draws.bonus >= 0.16;
     const air = made < 0.32 && draws.bonus < 0.1;
     const multiway = ctx.activeCount >= 3;
-    const committed = ctx.spr <= 3 && made >= 0.66;
+    const committed =
+      (ctx.spr <= 3 && made >= 0.76) ||
+      (ctx.spr <= 1.8 && made >= 0.66 && !texture.monotone);
     const deepSinglePair = ctx.spr >= 7 && made >= 0.36 && made < 0.75 && draws.bonus < 0.16;
     const dryFlopCBet =
       state.phase === "flop" &&
@@ -1383,8 +1463,7 @@
     const trapEligible = made >= 0.86 || (draws.flushDraw && (draws.oesd || draws.gutshot));
 
     if (ctx.toCall === 0) {
-      // 浅筹码拿到顶对好踢脚 / 超对 / 两对以上：套池后直接推满
-      if (committed) return { action: "allin" };
+      // 浅筹码套池交给下面的正常下注逻辑（原来直接超池全下，只会被更强的牌跟）
 
       // 不利位置用顶级成牌或同花 + 顺子双抽设伏，等待后位下注后反加
       if (!ctx.inPosition && trapEligible && Math.random() < 0.25 + (1 - prof.aggr) * 0.15) {
@@ -1462,8 +1541,13 @@
     }
 
     /* --- 面对下注 --- */
-    // 套池后面对下注或全下继续推满，不再用普通牌力门槛弃牌
-    if (committed) return { action: "allin" };
+    const priorPot = Math.max(0, ctx.pot - ctx.toCall);
+    // 套池后面对重注/全下不轻易弃牌；面对极小试探注先走正常加注而非超池硬推
+    if (committed && !scaryBoard && !ai.trapChecked) {
+      if (ctx.toCall >= ai.chips * 0.35 || ctx.toCall >= priorPot * 0.4) {
+        return { action: "allin" };
+      }
+    }
 
     // 本街曾设伏过牌，后位下注后立即 Check-Raise；清标记避免重复反加循环
     if (ai.trapChecked) {
@@ -1482,21 +1566,26 @@
     // 翻牌圈 / 转牌圈降低弃牌门槛（顶对几乎必跟一枪），河牌圈维持高谨慎度
     const foldBase = state.phase === "river" ? 0.33 : 0.23;
     let foldNeed = foldBase + prof.tight * 0.15 + ctx.potOdds * 0.45;
-    const priorPot = Math.max(0, ctx.pot - ctx.toCall);
     const isBigBet = ctx.toCall > Math.max(BB, priorPot * 0.5);
-    if (isBigBet) {
-      foldNeed += 0.05;
-      foldNeed += read.caution * 0.14; // 对手极少下大注且摊牌强 → 更果断弃牌
-      if (deepSinglePair) foldNeed += 0.12 + prof.tight * 0.08;
-    }
+    // 下注尺度因子：≤1/3 池为 0，≥1 池为 1；用连续权重代替"过半个池就 +0.28"的断崖
+    const sizeFactor = clamp01((ctx.toCall / Math.max(BB, priorPot) - 0.33) / 0.67);
+    foldNeed += (0.05 + read.caution * 0.14) * sizeFactor;
+    if (deepSinglePair) foldNeed += (0.12 + prof.tight * 0.08) * sizeFactor;
     // 抓鸡加成：对手翻牌后高频开火（疑似偷鸡）→ 大幅下调弃牌门槛
     foldNeed -= (read.bluffCatcherBoost || 0) * 0.22;
     foldNeed = Math.min(deepSinglePair ? 0.94 : 0.86, foldNeed);
 
     // 深筹码单对面对全下或连续大额加注，优先避免被两对 / 暗三条清空
     if (ctx.toCall >= ai.chips) {
-      if (deepSinglePair) return { action: "fold" };
-      if (strength >= 0.82 || nutted) return { action: "allin" };
+      // 短码跟全下：赔率极佳、非危险牌面合理赔率下的顶对、或裸同花/组合听牌按赔率接
+      const cheapAllIn = ctx.potOdds <= 0.18 && strength >= ctx.potOdds + 0.02;
+      const topPairCall = !scaryBoard && ctx.potOdds <= 0.45 && strength >= 0.67;
+      const drawCall = draws.bonus >= 0.2 && ctx.potOdds <= 0.4;
+      // 致命牌面上对子 / 两对 / 三条一律不接全下：这类牌通常已被同花、顺子反超，
+      // 只剩听葫芦的补牌，按赔率接是送筹码（除非价格极便宜）
+      const madeCat = (evaluateBest([...ai.cards, ...board]) || { category: 0 }).category;
+      if (deadlyBoard && !cheapAllIn && madeCat >= 1 && madeCat <= 3) return { action: "fold" };
+      if (strength >= 0.82 || nutted || cheapAllIn || topPairCall || drawCall) return { action: "allin" };
       return { action: "fold" };
     }
     if (deepSinglePair && ctx.raises >= 2 && isBigBet) return { action: "fold" };
@@ -2175,7 +2264,8 @@
       return;
     }
 
-    state.turnIndex = nextSeat(player.id, canAct);
+    const curIdx = state.players.indexOf(player);
+    state.turnIndex = nextSeat(curIdx >= 0 ? curIdx : player.id, canAct);
     render();
     scheduleTurn();
   }
@@ -2556,6 +2646,7 @@
   }
 
   function reset() {
+    destroy();
     init();
     sound() && sound().playShuffle();
   }
