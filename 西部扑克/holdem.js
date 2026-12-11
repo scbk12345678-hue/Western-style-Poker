@@ -510,6 +510,24 @@
     return res;
   }
 
+  function boardFlushSuits(board) {
+    if (!board || board.length < 3) return [];
+    const counts = {};
+    for (const c of board) counts[c.suit] = (counts[c.suit] || 0) + 1;
+    return Object.keys(counts).filter((suit) => counts[suit] >= 3);
+  }
+
+  /* 坚果同花阻断牌：牌面至少三张同花，手持该花色 A/K，且尚未组成同花 */
+  function hasNutBlocker(cards, board) {
+    if (!cards || cards.length < 2 || !analyzeBoard(board).flushPossible) return false;
+    const flushSuits = boardFlushSuits(board);
+    if (!flushSuits.length) return false;
+    const allCounts = {};
+    for (const c of [...cards, ...board]) allCounts[c.suit] = (allCounts[c.suit] || 0) + 1;
+    if (Object.values(allCounts).some((count) => count >= 5)) return false;
+    return cards.some((c) => flushSuits.includes(c.suit) && (c.value === 14 || c.value === 13));
+  }
+
   /* ---------- 2. 听牌潜力评估（仅翻牌圈 / 转牌圈） ---------- */
   function evaluateDraws(cards, board) {
     const out = {
@@ -795,7 +813,10 @@
       state.raiseCountThisStreet = 0;
       state.callCountThisStreet = 0;
       state.lastAggressorId = -1;
-      for (const p of state.players) p.checkedThisStreet = false;
+      for (const p of state.players) {
+        p.checkedThisStreet = false;
+        p.trapChecked = false;
+      }
     }
   }
 
@@ -816,7 +837,10 @@
 
     if (before.phase === "preflop") {
       r.preflopActions += 1;
-      if (raised) r.preflopRaises += 1;
+      if (raised) {
+        r.preflopRaises += 1;
+        state.preflopAggressorId = player.id;
+      }
       if (action === "call") state.callCountThisStreet = (state.callCountThisStreet || 0) + 1; // 跛入者计数
       return;
     }
@@ -1043,8 +1067,35 @@
     const marginal = made >= 0.42 && made < 0.6;
     const strongDraw = draws.bonus >= 0.16;
     const air = made < 0.32 && draws.bonus < 0.1;
+    const multiway = ctx.activeCount >= 3;
+    const committed = ctx.spr <= 3 && made >= 0.66;
+    const deepSinglePair = ctx.spr >= 10 && made >= 0.36 && made < 0.75;
+    const dryFlopCBet =
+      state.phase === "flop" &&
+      ctx.activeCount === 2 &&
+      state.preflopAggressorId === ai.id &&
+      wet < 0.4;
+    const secondBarrel =
+      state.phase === "turn" &&
+      ctx.activeCount === 2 &&
+      state.preflopAggressorId === ai.id &&
+      state.prevStreetAggressorId === ai.id &&
+      board.length === 4 &&
+      board[3].value >= 13;
+    const nutBlocker = hasNutBlocker(ai.cards, board);
+    const flushSuits = boardFlushSuits(board);
+    const trapEligible = made >= 0.86 || (draws.flushDraw && (draws.oesd || draws.gutshot));
 
     if (ctx.toCall === 0) {
+      // 浅筹码拿到顶对好踢脚 / 超对 / 两对以上：套池后直接推满
+      if (committed) return { action: "allin" };
+
+      // 不利位置用顶级成牌或同花 + 顺子双抽设伏，等待后位下注后反加
+      if (!ctx.inPosition && trapEligible && Math.random() < 0.25 + (1 - prof.aggr) * 0.15) {
+        ai.trapChecked = true;
+        return { action: "check" };
+      }
+
       // 对手过牌后弃牌率极高 → 后位偷鸡加成
       let bluffBoost = 0;
       const checkedOpps = state.players.filter((p) => p.id !== ai.id && !p.folded && p.checkedThisStreet);
@@ -1060,13 +1111,21 @@
         return Math.random() < 0.9 ? betAction(ai, size, made, true) : { action: "check" };
       }
       if (strongMade) {
-        // 顶对好踢脚 / 两对 / 三条 → 主动价值下注
-        if (Math.random() < 0.42 + prof.aggr * 0.5) return betAction(ai, size, made, true);
+        // 多人底池普通顶对优先控池；两对及以上继续保持价值下注
+        const multiwayControl = multiway && made < 0.76 ? 0.28 : 1;
+        if (Math.random() < (0.42 + prof.aggr * 0.5) * multiwayControl) {
+          return betAction(ai, size, made, true);
+        }
         return { action: "check" };
       }
       if (strongDraw) {
         // 强听牌半诈唬（与价值下注同一尺度，隐藏牌力）
-        const p = 0.18 + prof.aggr * 0.3 + prof.bluff * 0.35 + bluffBoost * 0.8;
+        const p =
+          0.18 +
+          prof.aggr * 0.3 +
+          prof.bluff * 0.35 +
+          bluffBoost * 0.8 +
+          (secondBarrel ? 0.1 : 0);
         if (Math.random() < p) return betAction(ai, size, made, true);
         return { action: "check" };
       }
@@ -1078,13 +1137,51 @@
         }
         return { action: "check" };
       }
-      // 纯空气牌：少量诈唬
-      const p = prof.bluff * (0.45 + bluffBoost * 1.6);
-      if (Math.random() < p) return betAction(ai, size, made, true);
+      // 纯空气牌：多人底池大幅收敛；单挑干燥翻牌保留进攻方 C-Bet 叙事
+      if (dryFlopCBet) {
+        const cbetSize = Math.min(ai.chips, Math.max(BB, Math.round((state.pot * 0.33) / 10) * 10));
+        if (Math.random() < 0.55 + prof.aggr * 0.25) return betAction(ai, cbetSize, made, true);
+        return { action: "check" };
+      }
+
+      // 河牌同花面且没有任何该花色底牌，纯空气不再盲目送钱
+      if (
+        state.phase === "river" &&
+        texture.flushPossible &&
+        !ai.cards.some((c) => flushSuits.includes(c.suit))
+      ) {
+        return { action: "check" };
+      }
+
+      let p = prof.bluff * (0.45 + bluffBoost * 1.6);
+      if (multiway) p *= 0.25;
+      if (secondBarrel) p += 0.16 + prof.aggr * 0.12;
+      if (state.phase === "river" && nutBlocker) p += 0.22 * prof.aggr;
+      const bluffSize =
+        state.phase === "river" && nutBlocker
+          ? Math.max(size, Math.min(ai.chips, Math.round((state.pot * 0.75) / 10) * 10))
+          : size;
+      if (Math.random() < clamp01(p)) return betAction(ai, bluffSize, made, true);
       return { action: "check" };
     }
 
     /* --- 面对下注 --- */
+    // 套池后面对下注或全下继续推满，不再用普通牌力门槛弃牌
+    if (committed) return { action: "allin" };
+
+    // 本街曾设伏过牌，后位下注后立即 Check-Raise；清标记避免重复反加循环
+    if (ai.trapChecked) {
+      ai.trapChecked = false;
+      if (ctx.toCall >= ai.chips) return { action: "allin" };
+      const trapRaiseTo = clampRaiseTarget(
+        ai,
+        state.currentBet + Math.max(state.minRaise, Math.round(((state.pot + ctx.toCall) * 0.7) / 10) * 10)
+      );
+      if (trapRaiseTo >= ai.bet + ai.chips) return { action: "allin" };
+      if (trapRaiseTo > state.currentBet) return { action: "raise", raiseTo: trapRaiseTo };
+      return { action: "allin" };
+    }
+
     const read = ctx.lastAggressor >= 0 ? opponentRead(ctx.lastAggressor) : { caution: 0.35, foldRate: 0.4, bluffCatcherBoost: 0 };
     // 翻牌圈 / 转牌圈降低弃牌门槛（顶对几乎必跟一枪），河牌圈维持高谨慎度
     const foldBase = state.phase === "river" ? 0.33 : 0.23;
@@ -1093,16 +1190,19 @@
     if (isBigBet) {
       foldNeed += 0.05;
       foldNeed += read.caution * 0.14; // 对手极少下大注且摊牌强 → 更果断弃牌
+      if (deepSinglePair) foldNeed += 0.12 + prof.tight * 0.08;
     }
     // 抓鸡加成：对手翻牌后高频开火（疑似偷鸡）→ 大幅下调弃牌门槛
     foldNeed -= (read.bluffCatcherBoost || 0) * 0.22;
-    foldNeed = Math.min(0.86, foldNeed);
+    foldNeed = Math.min(deepSinglePair ? 0.94 : 0.86, foldNeed);
 
-    // 全下压力：只有接近坚果才接
+    // 深筹码单对面对全下或连续大额加注，优先避免被两对 / 暗三条清空
     if (ctx.toCall >= ai.chips) {
+      if (deepSinglePair) return { action: "fold" };
       if (strength >= 0.82 || nutted) return { action: "allin" };
       return { action: "fold" };
     }
+    if (deepSinglePair && ctx.raises >= 1 && isBigBet) return { action: "fold" };
 
     // 本街已被加注过 → 只有接近坚果才继续加注
     if ((nutted && ctx.raises <= 1) || (ctx.raises === 0 && made >= 0.76 && Math.random() < 0.32 + prof.aggr * 0.52)) {
@@ -1140,6 +1240,8 @@
       limpers: state.callCountThisStreet || 0,
       street: state.phase,
       inPosition: isInPosition(ai),
+      activeCount: activePlayers().length,
+      spr: state.pot > 0 ? ai.chips / state.pot : 99,
       lastAggressor: typeof state.lastAggressorId === "number" ? state.lastAggressorId : -1,
     };
 
@@ -1253,6 +1355,8 @@
       raiseCountThisStreet: 0,
       callCountThisStreet: 0,
       lastAggressorId: -1,
+      preflopAggressorId: -1,
+      prevStreetAggressorId: -1,
       streetTag: "",
       reads: {},
       readOwners: {},
@@ -1392,6 +1496,9 @@
     state.revealAll = false;
     state.phase = "dealing";
     state.turnIndex = -1;
+    state.preflopAggressorId = -1;
+    state.prevStreetAggressorId = -1;
+    state.lastAggressorId = -1;
     state.dealerIndex = state.handNo === 0 ? 0 : (state.dealerIndex + 1) % n;
     state.handNo += 1;
 
@@ -1402,6 +1509,7 @@
       p.folded = false;
       p.allIn = false;
       p.acted = false;
+      p.trapChecked = false;
       p.actionText = "";
       p.handName = "";
       p.winner = false;
@@ -1461,6 +1569,10 @@
 
   async function advanceStreet() {
     if (!state) return;
+
+    // 切街前保存上一街最后进攻方，供 C-Bet / Second Barrel 延续叙事
+    state.prevStreetAggressorId =
+      typeof state.lastAggressorId === "number" ? state.lastAggressorId : -1;
 
     for (const p of state.players) {
       p.bet = 0;
