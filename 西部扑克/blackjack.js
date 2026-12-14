@@ -13,7 +13,8 @@
   const DECK_COUNT = 6;
   const TOTAL_CARDS = DECK_COUNT * 52; // 312 张
   const RESHUFFLE_THRESHOLD = Math.floor(TOTAL_CARDS * 0.2); // 62 张 (<20% 自动洗牌)
-  const INITIAL_BANKROLL = 1000;
+  const INITIAL_BANKROLL = 2000;
+  const STORAGE_KEY = "gf_blackjack_v1";
 
   const SUITS = [
     { symbol: "♠", color: "black" },
@@ -65,6 +66,61 @@
   function showToast(msg, duration = 3000) {
     if (window.CasinoShell && typeof window.CasinoShell.toast === "function") {
       window.CasinoShell.toast(msg, duration);
+    }
+  }
+
+  /* ===== 局间稳态存档（localStorage · 全部 try / catch 兜底，兼容无痕模式） ===== */
+  function saveProgress() {
+    // 只在下注 / 结算后的局间稳态落盘，局中（dealing / player / dealer）绝不落盘
+    if (!state || (state.phase !== "betting" && state.phase !== "roundOver")) return;
+    // 下注阶段已押出但未点发牌时，把押出的筹码还回余额一起存，重进后回到未押注的完整余额
+    const pendingBet = state.phase === "betting" ? getCurrentBetTotal() : 0;
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          bankroll: state.bankroll + pendingBet,
+          shoe: state.shoe,
+          lastBetChips: state.lastBetChips,
+        })
+      );
+    } catch (err) {
+      /* 无痕模式 / 存储受限：静默跳过，不影响正常游玩 */
+    }
+  }
+
+  function loadProgress() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== "object") return null;
+
+      const { bankroll, shoe, lastBetChips } = data;
+      if (typeof bankroll !== "number" || !Number.isFinite(bankroll) || bankroll < 0) return null;
+      if (!Array.isArray(shoe) || shoe.length === 0) return null;
+      const shoeOk = shoe.every(
+        (c) => c && typeof c.rank === "string" && typeof c.suit === "string" && typeof c.color === "string"
+      );
+      if (!shoeOk) return null;
+
+      return {
+        bankroll,
+        shoe,
+        lastBetChips: Array.isArray(lastBetChips)
+          ? lastBetChips.filter((v) => typeof v === "number" && Number.isFinite(v) && v > 0)
+          : [],
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function clearProgress() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch (err) {
+      /* 无痕模式 / 存储受限：静默跳过 */
     }
   }
 
@@ -145,6 +201,9 @@
       sound && sound.playShuffle();
       showToast("牌库剩余不足 20%，已自动重新洗牌（6副牌 / 312张）", 3400);
     }
+
+    // 局间洗牌后落盘（局中洗牌由 saveProgress 内部的阶段判断自动跳过）
+    saveProgress();
   }
 
   function drawFromShoe() {
@@ -447,6 +506,20 @@
   }
 
   /* ===== 发牌与回合流程 ===== */
+  /** 从牌靴抽一张发给指定手牌 → 重绘 → 播放飞牌动画 */
+  async function dealToPlayerHand(handIdx) {
+    state.playerHands[handIdx].cards.push(drawFromShoe());
+    renderPlayerHands();
+    await animateSlot(document.querySelector(`#player-hand-cards-${handIdx} .card-slot:last-child`));
+  }
+
+  /** 从牌靴抽一张发给庄家 → 重绘 → 播放飞牌动画 */
+  async function dealToDealer() {
+    state.dealerCards.push(drawFromShoe());
+    renderDealer();
+    await animateSlot(el.dealerCards.lastElementChild);
+  }
+
   async function startRound() {
     if (state.phase !== "betting" || state.isBusy) return;
     const totalBet = getCurrentBetTotal();
@@ -476,24 +549,16 @@
     checkShoeThresholdBeforeRound();
 
     // 玩家第1张
-    state.playerHands[0].cards.push(drawFromShoe());
-    renderPlayerHands();
-    await animateSlot(document.querySelector("#player-hand-cards-0 .card-slot:last-child"));
+    await dealToPlayerHand(0);
 
     // 庄家第1张（明牌）
-    state.dealerCards.push(drawFromShoe());
-    renderDealer();
-    await animateSlot(el.dealerCards.lastElementChild);
+    await dealToDealer();
 
     // 玩家第2张
-    state.playerHands[0].cards.push(drawFromShoe());
-    renderPlayerHands();
-    await animateSlot(document.querySelector("#player-hand-cards-0 .card-slot:last-child"));
+    await dealToPlayerHand(0);
 
     // 庄家第2张（暗牌）
-    state.dealerCards.push(drawFromShoe());
-    renderDealer();
-    await animateSlot(el.dealerCards.lastElementChild);
+    await dealToDealer();
 
     const playerEval = evaluateHand(state.playerHands[0].cards, false);
     const dealerEval = evaluateHand(state.dealerCards, false);
@@ -529,9 +594,7 @@
     updateActionButtons();
 
     const hand = state.playerHands[state.activeHandIndex];
-    hand.cards.push(drawFromShoe());
-    renderPlayerHands();
-    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex} .card-slot:last-child`));
+    await dealToPlayerHand(state.activeHandIndex);
 
     const evalRes = evaluateHand(hand.cards, hand.isSplit);
     renderPlayerHands();
@@ -568,9 +631,7 @@
     renderBankrollAndBet();
     updateActionButtons();
 
-    hand.cards.push(drawFromShoe());
-    renderPlayerHands();
-    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex} .card-slot:last-child`));
+    await dealToPlayerHand(state.activeHandIndex);
 
     hand.stood = true;
     const evalRes = evaluateHand(hand.cards, hand.isSplit);
@@ -606,13 +667,8 @@
     renderPlayerHands();
     updateActionButtons();
 
-    handA.cards.push(drawFromShoe());
-    renderPlayerHands();
-    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex} .card-slot:last-child`));
-
-    handB.cards.push(drawFromShoe());
-    renderPlayerHands();
-    await animateSlot(document.querySelector(`#player-hand-cards-${state.activeHandIndex + 1} .card-slot:last-child`));
+    await dealToPlayerHand(state.activeHandIndex);
+    await dealToPlayerHand(state.activeHandIndex + 1);
 
     if (evaluateHand(handA.cards, true).total === 21) handA.stood = true;
     if (evaluateHand(handB.cards, true).total === 21) handB.stood = true;
@@ -666,9 +722,7 @@
       const dealerEval = evaluateHand(state.dealerCards, false);
       if (dealerEval.total >= 17) break;
       await sleep(650);
-      state.dealerCards.push(drawFromShoe());
-      renderDealer();
-      await animateSlot(el.dealerCards.lastElementChild);
+      await dealToDealer();
       updateDealerScoreUI();
     }
     await sleep(450);
@@ -735,9 +789,10 @@
     state.phase = "roundOver";
     state.isBusy = false;
     syncUI(true);
+    saveProgress();
 
     if (state.bankroll <= 0) {
-      showToast("筹码已用完，可点击右上角「抢劫」重新搞来 $1,000", 4500);
+      showToast("筹码已用完，可点击右上角「抢劫」重新搞来 $2,000", 4500);
     }
   }
 
@@ -754,6 +809,7 @@
 
     el.roundMessage.textContent = "请点击下方筹码下注，然后点击「发牌」";
     syncUI(true);
+    saveProgress();
   }
 
   /* ===== 事件绑定（仅绑定一次） ===== */
@@ -781,7 +837,6 @@
     el = {
       shoeProgressFill: document.getElementById("shoe-progress-fill"),
       shoeOrigin: document.getElementById("shoe-origin"),
-      toastBanner: document.getElementById("toast-banner"),
       dealerCards: document.getElementById("dealer-cards"),
       dealerScore: document.getElementById("dealer-score"),
       playerHands: document.getElementById("player-hands"),
@@ -808,13 +863,24 @@
   /* ===== 对外接口 ===== */
   function init() {
     sound = window.CasinoSound;
-    cacheEls();
+    // DOM 查询与事件绑定一样只需做一次，避免 reset() / 切换模式时重复查询
+    if (!bound) cacheEls();
     bindEvents();
 
     state = createState();
-    buildAndShuffleShoe(false);
+    const saved = loadProgress();
+    if (saved) {
+      // 恢复局间稳态：余额 / 牌靴 / 上局注码（校验失败时 loadProgress 已返回 null，走全新开局）
+      state.bankroll = saved.bankroll;
+      state.shoe = saved.shoe;
+      state.lastBetChips = saved.lastBetChips;
+      updateShoeUI();
+    } else {
+      buildAndShuffleShoe(false);
+    }
     el.roundMessage.textContent = "请点击下方筹码下注，然后点击「发牌」";
     syncUI(true);
+    saveProgress();
   }
 
   function destroy() {
@@ -830,7 +896,6 @@
     }
     if (el.currentBetDisplay) el.currentBetDisplay.textContent = "$0";
     if (el.betCircle) el.betCircle.classList.remove("has-bet");
-    if (el.toastBanner) el.toastBanner.classList.remove("show");
     if (el.bettingActions) el.bettingActions.classList.remove("hidden");
     if (el.playActions) el.playActions.classList.add("hidden");
     if (el.roundOverActions) el.roundOverActions.classList.add("hidden");
@@ -840,6 +905,8 @@
 
   function reset() {
     destroy();
+    // 「抢劫」= 清档重来：丢掉旧存档，回到 $2,000 并由 init() 落盘新的稳态
+    clearProgress();
     init();
   }
 

@@ -67,7 +67,6 @@ class SoundEngine {
       src.buffer = buf;
       src.connect(ctx.destination);
       if (typeof src.start === "function") src.start(0);
-      else if (typeof src.noteOn === "function") src.noteOn(0);
     } catch (err) {
       /* 解锁失败则静默降级，不影响游戏逻辑 */
     }
@@ -89,6 +88,36 @@ class SoundEngine {
     // 取消静音本身就是一次用户手势，顺手把上下文恢复起来
     if (!this.muted) this.unlock();
     return this.muted;
+  }
+
+  /**
+   * 共享发声单元：创建振荡器 + 增益包络并接到输出。
+   * type 波形 / freq 起始频率 / endFreq+freqTime 频率滑行 / start 起振时刻
+   * gain 峰值 / gainStart 起点 / attack 爬升时长 / decay 衰减时长 / stop 停止时刻
+   */
+  _playTone(ctx, opts) {
+    const { type, freq, endFreq, freqTime, start, gain, gainStart, attack, decay, stop } = opts;
+    const osc = ctx.createOscillator();
+    const gainNode = ctx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, start);
+    if (endFreq !== undefined) {
+      osc.frequency.exponentialRampToValueAtTime(endFreq, start + freqTime);
+    }
+
+    if (attack) {
+      gainNode.gain.setValueAtTime(gainStart, start);
+      gainNode.gain.linearRampToValueAtTime(gain, start + attack);
+    } else {
+      gainNode.gain.setValueAtTime(gain, start);
+    }
+    gainNode.gain.exponentialRampToValueAtTime(0.001, start + decay);
+
+    osc.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + stop);
   }
 
   /** 在指定 AudioContext 时间点调度一次发牌滑行声 */
@@ -120,18 +149,8 @@ class SoundEngine {
     gain.connect(ctx.destination);
     noise.start(startTime);
 
-    const thud = ctx.createOscillator();
-    const thudGain = ctx.createGain();
-    thud.type = "sine";
-    thud.frequency.setValueAtTime(135, startTime + 0.07);
-    thud.frequency.exponentialRampToValueAtTime(55, startTime + 0.13);
-    thudGain.gain.setValueAtTime(0.08, startTime + 0.07);
-    thudGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.14);
-
-    thud.connect(thudGain);
-    thudGain.connect(ctx.destination);
-    thud.start(startTime + 0.07);
-    thud.stop(startTime + 0.15);
+    // 轻柔落桌低频：延迟 70ms 起振的短促滑音
+    this._playTone(ctx, { type: "sine", freq: 135, endFreq: 55, freqTime: 0.06, start: startTime + 0.07, gain: 0.08, decay: 0.07, stop: 0.08 });
   }
 
   /** 发牌滑行声：带通滤波白噪声 + 轻柔落桌低频 */
@@ -141,50 +160,18 @@ class SoundEngine {
     this.playCardSlideAt(ctx, ctx.currentTime);
   }
 
-  /** 兼容德州扑克模块的发牌音效调用 */
-  playCardDeal() {
-    this.playCardSlide();
-  }
-
   /** 按钮点击 / 过牌 / 弃牌轻响 */
   playClick() {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(620, now);
-    osc.frequency.exponentialRampToValueAtTime(280, now + 0.045);
-
-    gain.gain.setValueAtTime(0.08, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.055);
+    this._playTone(ctx, { type: "sine", freq: 620, endFreq: 280, freqTime: 0.045, start: ctx.currentTime, gain: 0.08, decay: 0.05, stop: 0.055 });
   }
 
   /** 暗牌 3D 翻转声 */
   playCardFlip() {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const now = ctx.currentTime;
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(320, now);
-    osc.frequency.exponentialRampToValueAtTime(640, now + 0.08);
-    gain.gain.setValueAtTime(0.09, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.11);
+    this._playTone(ctx, { type: "triangle", freq: 320, endFreq: 640, freqTime: 0.08, start: ctx.currentTime, gain: 0.09, decay: 0.1, stop: 0.11 });
   }
 
   /** 筹码碰撞声：陶瓷/粘土筹码清脆双音谐振 */
@@ -195,20 +182,18 @@ class SoundEngine {
 
     const freqs = [2450 + pitchOffset, 3850 + pitchOffset * 1.2];
     freqs.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = idx === 0 ? "sine" : "triangle";
-      osc.frequency.setValueAtTime(freq, now);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.94, now + 0.065);
-
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.linearRampToValueAtTime(idx === 0 ? 0.14 : 0.09, now + 0.004);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.08);
+      this._playTone(ctx, {
+        type: idx === 0 ? "sine" : "triangle",
+        freq,
+        endFreq: freq * 0.94,
+        freqTime: 0.065,
+        start: now,
+        gain: idx === 0 ? 0.14 : 0.09,
+        gainStart: 0.001,
+        attack: 0.004,
+        decay: 0.075,
+        stop: 0.08,
+      });
     });
   }
 
@@ -226,19 +211,9 @@ class SoundEngine {
   playWin() {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const notes = [523.25, 659.25, 783.99]; // C5 E5 G5
-    notes.forEach((freq, i) => {
-      const start = ctx.currentTime + i * 0.085;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(freq, start);
-      gain.gain.setValueAtTime(0.11, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.26);
+    // C5 E5 G5
+    [523.25, 659.25, 783.99].forEach((freq, i) => {
+      this._playTone(ctx, { type: "triangle", freq, start: ctx.currentTime + i * 0.085, gain: 0.11, decay: 0.25, stop: 0.26 });
     });
   }
 
@@ -246,19 +221,9 @@ class SoundEngine {
   playBlackjack() {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const notes = [523.25, 659.25, 783.99, 1046.5]; // C5 E5 G5 C6
-    notes.forEach((freq, i) => {
-      const start = ctx.currentTime + i * 0.075;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, start);
-      gain.gain.setValueAtTime(0.14, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.36);
+    // C5 E5 G5 C6
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+      this._playTone(ctx, { type: "sine", freq, start: ctx.currentTime + i * 0.075, gain: 0.14, decay: 0.35, stop: 0.36 });
     });
   }
 
@@ -266,19 +231,9 @@ class SoundEngine {
   playLose() {
     const ctx = this.ensureContext();
     if (!ctx) return;
-    const notes = [246.94, 196.0]; // B3 -> G3
-    notes.forEach((freq, i) => {
-      const start = ctx.currentTime + i * 0.11;
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, start);
-      gain.gain.setValueAtTime(0.1, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.24);
+    // B3 -> G3
+    [246.94, 196.0].forEach((freq, i) => {
+      this._playTone(ctx, { type: "sine", freq, start: ctx.currentTime + i * 0.11, gain: 0.1, decay: 0.22, stop: 0.24 });
     });
   }
 }

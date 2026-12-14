@@ -41,7 +41,8 @@
     "皇家同花顺",
   ];
 
-  const START_CHIPS = 1000;
+  const START_CHIPS = 2000;
+  const STORAGE_KEY = "gf_holdem_v1";
   const SB = 10;
   const BB = 20;
   const ABORT = { name: "AbortError" };
@@ -520,30 +521,6 @@
     return score / runs;
   }
 
-  /* 翻牌前起手牌强度评估 (0 ~ 1) */
-  function preflopStrength(cards) {
-    if (cards.length < 2) return 0.3;
-    const [c1, c2] = cards;
-    const hi = Math.max(c1.value, c2.value);
-    const lo = Math.min(c1.value, c2.value);
-    const pair = hi === lo;
-    const suited = c1.suit === c2.suit;
-    const gap = hi - lo;
-
-    if (pair) {
-      return Math.min(0.99, 0.52 + (hi - 2) * 0.038);
-    }
-    let s = (hi + lo) / 28;
-    if (hi === 14) s += 0.14;
-    else if (hi === 13) s += 0.08;
-    else if (hi === 12) s += 0.05;
-    if (suited) s += 0.06;
-    if (gap === 1) s += 0.05;
-    else if (gap === 2) s += 0.025;
-    else if (gap >= 5) s -= 0.06;
-    return Math.max(0.08, Math.min(0.92, s));
-  }
-
   /* =========================================================
      进阶牌力引擎（纯逻辑 · 不触碰 DOM / 动画 / 音效）
        analyzeBoard     公共牌湿润度分析
@@ -554,7 +531,7 @@
      ========================================================= */
 
   const STRAIGHT_HIGHS = [5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
-  const FALLBACK_PROFILE = { name: "临时牌手", tight: 0.5, aggr: 0.55, bluff: 0.18 };
+  const FALLBACK_PROFILE = { name: "临时牌手", tight: 0.5, aggr: 0.55, bluff: 0.18, lines: {} };
 
   function clamp01(v) {
     return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -592,10 +569,8 @@
     const res = {
       wetness: 0.32,
       suitMax: 0,
-      twoTone: false,
       monotone: false,
       flushPossible: false,
-      connected: false,
       paired: false,
       straightDensity: 0,
     };
@@ -606,7 +581,6 @@
     for (const c of board) suitCount[c.suit] = (suitCount[c.suit] || 0) + 1;
     const suitMax = Math.max(...Object.values(suitCount));
     res.suitMax = suitMax;
-    res.twoTone = suitMax === 2;
     res.monotone = suitMax >= 3;
     res.flushPossible = suitMax >= 3;
 
@@ -629,7 +603,6 @@
     }
     const density = totalPairs > 0 ? closePairs / totalPairs : 0;
     res.straightDensity = density;
-    res.connected = density >= 0.5;
 
     // 窗口法：统计落在 4 点跨度内的最大牌数
     let windowMax = 0;
@@ -677,18 +650,26 @@
   }
 
   /* 坚果同花阻断牌：牌面至少三张同花，手持该花色 A/K，且尚未组成同花 */
-  function hasNutBlocker(cards, board) {
-    if (!cards || cards.length < 2 || !analyzeBoard(board).flushPossible) return false;
-    const flushSuits = boardFlushSuits(board);
-    if (!flushSuits.length) return false;
+  function hasNutBlocker(cards, board, texture) {
+    if (!cards || cards.length < 2 || !board || board.length < 3) return false;
+    if (!(texture ? texture.flushPossible : analyzeBoard(board).flushPossible)) return false;
+
+    // 单次遍历同时统计「仅牌面」与「牌面 + 底牌」的花色分布，避免重复扫 board
+    const boardCounts = {};
     const allCounts = {};
-    for (const c of [...cards, ...board]) allCounts[c.suit] = (allCounts[c.suit] || 0) + 1;
+    for (const c of board) {
+      boardCounts[c.suit] = (boardCounts[c.suit] || 0) + 1;
+      allCounts[c.suit] = (allCounts[c.suit] || 0) + 1;
+    }
+    const flushSuits = Object.keys(boardCounts).filter((suit) => boardCounts[suit] >= 3);
+    if (!flushSuits.length) return false;
+    for (const c of cards) allCounts[c.suit] = (allCounts[c.suit] || 0) + 1;
     if (Object.values(allCounts).some((count) => count >= 5)) return false;
     return cards.some((c) => flushSuits.includes(c.suit) && (c.value === 14 || c.value === 13));
   }
 
   /* ---------- 2. 听牌潜力评估（仅翻牌圈 / 转牌圈） ---------- */
-  function evaluateDraws(cards, board) {
+  function evaluateDraws(cards, board, preEvaluated) {
     const out = {
       flushDraw: false,
       backdoorFlush: false,
@@ -700,7 +681,7 @@
     if (!board || board.length < 3 || board.length >= 5 || !cards || cards.length < 2) return out;
 
     const all = [...cards, ...board];
-    const made = evaluateBest(all);
+    const made = preEvaluated !== undefined ? preEvaluated : evaluateBest(all);
     const madeStraight = !!made && (made.category === 4 || made.category === 8 || made.category === 9);
     const madeFlush = !!made && (made.category >= 5);
 
@@ -747,11 +728,11 @@
   }
 
   /* ---------- 3. 翻牌后成牌强度（替代 0.22 + cat * 0.12） ---------- */
-  function madeHandScore(cards, board) {
+  function madeHandScore(cards, board, preEvaluated) {
     if (!board || board.length < 3 || !cards || cards.length < 2) return 0.4;
 
     const all = [...cards, ...board];
-    const ev = evaluateBest(all);
+    const ev = preEvaluated !== undefined ? preEvaluated : evaluateBest(all);
     const cat = ev ? ev.category : 0;
 
     const boardRanks = [...new Set(board.map((c) => c.value))].sort((a, b) => b - a);
@@ -861,11 +842,11 @@
     return clamp01(s);
   }
 
-  /* ---------- 成牌 + 听牌隐含牌力 ---------- */
-  function postflopStrength(cards, board) {
-    const made = madeHandScore(cards, board);
-    const draws = evaluateDraws(cards, board);
-    const texture = analyzeBoard(board);
+  /* ---------- 成牌 + 听牌隐含牌力（可传入已算好的 made / draws / texture 复用） ---------- */
+  function postflopStrength(cards, board, pre = {}) {
+    const made = pre.made !== undefined ? pre.made : madeHandScore(cards, board);
+    const draws = pre.draws !== undefined ? pre.draws : evaluateDraws(cards, board);
+    const texture = pre.texture !== undefined ? pre.texture : analyzeBoard(board);
     let s = made;
     if (draws.bonus > 0) s = made + draws.bonus * (1 - made * 0.55);
     if (made >= 0.42 && made < 0.78 && texture.wetness > 0.6) s -= 0.035; // 湿润面中等牌脆弱
@@ -875,14 +856,29 @@
 
   /* ---------- 4. 起手牌分级 ---------- */
   function preflopClass(cards) {
-    const strength = preflopStrength(cards || []);
-    if (!cards || cards.length < 2) return { tier: "weak", strength, label: "边缘" };
+    if (!cards || cards.length < 2) return { tier: "weak", strength: 0.3, label: "边缘" };
     const [c1, c2] = cards;
     const hi = Math.max(c1.value, c2.value);
     const lo = Math.min(c1.value, c2.value);
     const pair = hi === lo;
     const suited = c1.suit === c2.suit;
     const gap = hi - lo;
+
+    // 起手牌强度 (0 ~ 1)：与下面的分级共用同一份解构结果
+    let strength;
+    if (pair) {
+      strength = Math.min(0.99, 0.52 + (hi - 2) * 0.038);
+    } else {
+      let s = (hi + lo) / 28;
+      if (hi === 14) s += 0.14;
+      else if (hi === 13) s += 0.08;
+      else if (hi === 12) s += 0.05;
+      if (suited) s += 0.06;
+      if (gap === 1) s += 0.05;
+      else if (gap === 2) s += 0.025;
+      else if (gap >= 5) s -= 0.06;
+      strength = Math.max(0.08, Math.min(0.92, s));
+    }
 
     let tier = "weak";
     if (pair) {
@@ -1125,6 +1121,103 @@
     return target;
   }
 
+  /* =========================================================
+     翻牌后共用判定（decideMonteCarlo 与 decidePostflop 共享）
+     同一次决策内只算一次牌型 / 听牌 / 牌面特征
+     ========================================================= */
+
+  /** 一次算清成牌、听牌、牌面与位置相关布尔量，供各分支复用 */
+  function postflopFeatures(ai, ctx, texture) {
+    const board = state.board;
+    const madeEval = evaluateBest([...ai.cards, ...board]);
+    const made = madeHandScore(ai.cards, board, madeEval);
+    const draws = evaluateDraws(ai.cards, board, madeEval);
+    const wet = texture.wetness;
+    return {
+      madeCat: (madeEval || { category: 0 }).category,
+      made,
+      draws,
+      wet,
+      frac: boardBetFraction(wet),
+      nutted: made >= 0.855,
+      strongMade: made >= 0.6 && made < 0.855,
+      marginal: made >= 0.42 && made < 0.6,
+      strongDraw: draws.bonus >= 0.16,
+      air: made < 0.32 && draws.bonus < 0.1,
+      multiway: ctx.activeCount >= 3,
+      deepSinglePair: ctx.spr >= 7 && made >= 0.36 && made < 0.75 && draws.bonus < 0.16,
+      dryFlopCBet: state.phase === "flop" && ctx.activeCount === 2 && state.preflopAggressorId === ai.id && wet < 0.4,
+      secondBarrel:
+        state.phase === "turn" && ctx.activeCount === 2 && state.preflopAggressorId === ai.id &&
+        state.prevStreetAggressorId === ai.id && board.length === 4 && board[3].value >= 13,
+      nutBlocker: hasNutBlocker(ai.cards, board, texture),
+      flushSuits: boardFlushSuits(board),
+      trapEligible: made >= 0.86 || (draws.flushDraw && (draws.oesd || draws.gutshot)),
+    };
+  }
+
+  /** 后位对手全部过牌 → 偷鸡加成 */
+  function checkThroughBluffBoost(ai, ctx) {
+    if (!ctx.inPosition) return 0;
+    const checkedOpps = state.players.filter((p) => p.id !== ai.id && !p.folded && p.checkedThisStreet);
+    if (!checkedOpps.length) return 0;
+    const rates = checkedOpps.map((p) => opponentRead(p.id).foldRate);
+    return clamp01((rates.reduce((a, b) => a + b, 0) / rates.length - 0.42) * 0.55);
+  }
+
+  /** 不利位置用顶级成牌 / 强组合听牌设伏过牌（致命牌面不设伏），命中返回 true */
+  function maybeTrapCheck(ai, ctx, trapEligible, deadlyBoard, prob) {
+    if (deadlyBoard || ctx.inPosition || !trapEligible || Math.random() >= prob) return false;
+    ai.trapChecked = true;
+    return true;
+  }
+
+  /** 致命牌面（4 张同花 / 4 张顺子窗口）守卫：对子 / 两对 / 三条不反加。
+   *  传入 effectiveEq 时按蒙特卡洛分支（全下仅在极便宜时接），否则全下留给后续赔率块决定。
+   *  clearOnHighCard：高牌(0)是否也清掉 trapChecked —— 后街分支清、蒙特卡洛分支不清，与原逻辑一致。 */
+  function deadlyBoardGuard(ai, ctx, { deadlyBoard, madeCat, strongDraw, isBigBet, effectiveEq, clearOnHighCard }) {
+    const minCat = clearOnHighCard ? 0 : 1;
+    if (!deadlyBoard || madeCat > 3 || madeCat < minCat) return null;
+    ai.trapChecked = false;
+    if (madeCat < 1) return null;
+    if (effectiveEq !== undefined && ctx.toCall >= ai.chips) {
+      const cheapAllIn = ctx.potOdds <= 0.18 && effectiveEq >= ctx.potOdds + 0.02;
+      return cheapAllIn ? null : { action: "fold" };
+    }
+    if (ctx.toCall < ai.chips && isBigBet && !strongDraw && ctx.potOdds > 0.22) return { action: "fold" };
+    return null;
+  }
+
+  /** 本街曾设伏过牌，后位下注后 Check-Raise（仅首次反加且未锁加注） */
+  function trapCheckRaise(ai, ctx, madeCat) {
+    if (!ai.trapChecked) return null;
+    ai.trapChecked = false;
+    if (!(ctx.raises <= 1 && !ai.raiseLocked) && madeCat < 4) return null;
+    if (ctx.toCall >= ai.chips) return { action: "allin" };
+    const trapRaiseTo = clampRaiseTarget(
+      ai,
+      state.currentBet + Math.max(state.minRaise, Math.round(((state.pot + ctx.toCall) * 0.7) / 10) * 10)
+    );
+    if (trapRaiseTo >= ai.bet + ai.chips) return { action: "allin" };
+    if (trapRaiseTo > state.currentBet) return { action: "raise", raiseTo: trapRaiseTo };
+    return { action: "allin" };
+  }
+
+  /** 深筹码单对面对全下 / 连续大额加注，避免被两对、暗三条清空 */
+  function deepSinglePairFold(ai, ctx, deepSinglePair, isBigBet) {
+    if (!deepSinglePair) return null;
+    if (ctx.toCall < ai.chips && !(ctx.raises >= 2 && isBigBet)) return null;
+    ai.trapChecked = false;
+    return { action: "fold" };
+  }
+
+  /** 河牌同花面且手上没有任何该花色 → 纯空气不再盲目送钱 */
+  function riverFlushBlockerCheck(ai, texture, flushSuits, requireAir, air) {
+    if (state.phase !== "river" || !texture.flushPossible) return false;
+    if (requireAir && !air) return false;
+    return !ai.cards.some((c) => flushSuits.includes(c.suit));
+  }
+
   /* ---------------- 翻牌前决策 ---------------- */
   const MAX_PREFLOP_RAISES = 3; // 大盲 → open raise → 3-bet → 4-bet，到此封顶
 
@@ -1208,29 +1301,11 @@
       return eq >= preflopCallNeed ? call() : pass();
     }
 
-    const made = madeHandScore(ai.cards, board);
-    const draws = evaluateDraws(ai.cards, board);
-    const strongDraw = draws.bonus >= 0.16;
-    const air = made < 0.32 && draws.bonus < 0.1;
-    const multiway = ctx.activeCount >= 3;
-    const deepSinglePair = ctx.spr >= 7 && made >= 0.36 && made < 0.75 && draws.bonus < 0.16;
-    const isBigBet = !canCheck && ctx.toCall > Math.max(BB, priorPot * 0.5);
+    const feat = postflopFeatures(ai, ctx, texture);
+    const { made, draws, strongDraw, air, multiway, deepSinglePair, madeCat } = feat;
+    const isBigBet = ctx.toCall > Math.max(BB, priorPot * 0.5);
     const headsUpInPosition = ctx.activeCount === 2 && ctx.inPosition;
-    const dryFlopCBet =
-      state.phase === "flop" &&
-      ctx.activeCount === 2 &&
-      state.preflopAggressorId === ai.id &&
-      wet < 0.4;
-    const secondBarrel =
-      state.phase === "turn" &&
-      ctx.activeCount === 2 &&
-      state.preflopAggressorId === ai.id &&
-      state.prevStreetAggressorId === ai.id &&
-      board.length === 4 &&
-      board[3].value >= 13;
-    const nutBlocker = hasNutBlocker(ai.cards, board);
-    const flushSuits = boardFlushSuits(board);
-    const trapEligible = made >= 0.86 || (draws.flushDraw && (draws.oesd || draws.gutshot));
+    const { dryFlopCBet, secondBarrel, nutBlocker, flushSuits, trapEligible } = feat;
     const canRaise = ctx.raises <= 1 && !ai.raiseLocked;
     // 仅单挑无人下注时适度下调价值门槛，多人底池维持原门槛
     const postflopValueNeed = canCheck
@@ -1249,19 +1324,11 @@
 
     if (canCheck) {
       // 不利位置拿顶级成牌或强组合听牌时，按概率设伏过牌准备 Check-Raise（致命牌面不设伏）
-      if (!deadlyBoard && !ctx.inPosition && trapEligible && Math.random() < 0.22 + (1 - prof.aggr) * 0.15) {
-        ai.trapChecked = true;
+      if (maybeTrapCheck(ai, ctx, trapEligible, deadlyBoard, 0.22 + (1 - prof.aggr) * 0.15)) {
         return { action: "check" };
       }
 
-      let bluffBoost = 0;
-      const checkedOpps = state.players.filter((p) => p.id !== ai.id && !p.folded && p.checkedThisStreet);
-      if (ctx.inPosition && checkedOpps.length > 0) {
-        const rates = checkedOpps.map((p) => opponentRead(p.id).foldRate);
-        const avg = rates.reduce((a, b) => a + b, 0) / rates.length;
-        bluffBoost = clamp01((avg - 0.42) * 0.55);
-      }
-
+      const bluffBoost = checkThroughBluffBoost(ai, ctx);
       const multiwayControl = multiway && made < 0.76 ? 0.35 : 1;
 
       if (prof.mcStyle === "DRAGON" && eq >= Math.max(0.65, postflopValueNeed)) {
@@ -1295,12 +1362,7 @@
         return { action: "check" };
       }
       // 河牌同花面且没有任何该花色底牌，纯空气不再盲目送钱
-      if (
-        state.phase === "river" &&
-        texture.flushPossible &&
-        air &&
-        !ai.cards.some((c) => flushSuits.includes(c.suit))
-      ) {
+      if (riverFlushBlockerCheck(ai, texture, flushSuits, true, air)) {
         return { action: "check" };
       }
       if (air) {
@@ -1318,37 +1380,16 @@
     }
 
     // 致命牌面（4 张同花 / 4 张顺子窗口）守卫：对子 / 两对 / 三条先于设伏分支生效
-    const madeCat = (evaluateBest([...ai.cards, ...board]) || { category: 0 }).category;
-    if (deadlyBoard && madeCat >= 1 && madeCat <= 3) {
-      ai.trapChecked = false;
-      if (ctx.toCall >= ai.chips) {
-        const cheapAllIn = ctx.potOdds <= 0.18 && effectiveEq >= ctx.potOdds + 0.02;
-        if (!cheapAllIn) return { action: "fold" };
-      } else if (isBigBet && !strongDraw && ctx.potOdds > 0.22) {
-        return { action: "fold" };
-      }
-    }
+    const guarded = deadlyBoardGuard(ai, ctx, { deadlyBoard, madeCat, strongDraw, isBigBet, effectiveEq, clearOnHighCard: false });
+    if (guarded) return guarded;
 
     // 深筹码单对面对连续大额加注，避免被两对/暗三条清空
-    if (deepSinglePair && (ctx.toCall >= ai.chips || (ctx.raises >= 2 && isBigBet))) {
-      ai.trapChecked = false;
-      return { action: "fold" };
-    }
+    const pairFold = deepSinglePairFold(ai, ctx, deepSinglePair, isBigBet);
+    if (pairFold) return pairFold;
 
     // 本街曾设伏过牌，后位下注后立即 Check-Raise（仅限首次反加且未锁加注，不盲目 3-bet 全下）
-    if (ai.trapChecked) {
-      ai.trapChecked = false;
-      if (canRaise || madeCat >= 4) {
-        if (ctx.toCall >= ai.chips) return { action: "allin" };
-        const trapRaiseTo = clampRaiseTarget(
-          ai,
-          state.currentBet + Math.max(state.minRaise, Math.round(((state.pot + ctx.toCall) * 0.7) / 10) * 10)
-        );
-        if (trapRaiseTo >= ai.bet + ai.chips) return { action: "allin" };
-        if (trapRaiseTo > state.currentBet) return { action: "raise", raiseTo: trapRaiseTo };
-        return { action: "allin" };
-      }
-    }
+    const trapRaise = trapCheckRaise(ai, ctx, madeCat);
+    if (trapRaise) return trapRaise;
 
     // 河牌圈纯空气面对非微小下注直接弃牌，避免盲目抓鸡
     if (state.phase === "river" && made < 0.35 && ctx.toCall > BB && (read.bluffCatcherBoost || 0) < 0.12) {
@@ -1524,57 +1565,32 @@
     const board = state.board;
     // 危险/致命公共牌面共用判定（3+ 同花或 4 成顺；4+ 同花或 4 成顺对子/两对/三条不接全下）
     const { texture, scaryBoard, deadlyBoard } = analyzeBoardDanger(board);
-    const wet = texture.wetness;
-    const made = madeHandScore(ai.cards, board);
-    const draws = evaluateDraws(ai.cards, board);
-    const strength = postflopStrength(ai.cards, board);
+    // 同一次决策内只算一次牌型 / 听牌 / 牌面特征，全部分支复用
+    const feat = postflopFeatures(ai, ctx, texture);
+    const madeCat = feat.madeCat;
+    const { made, draws, wet, frac, nutted, strongMade, marginal, strongDraw, air, multiway, deepSinglePair } = feat;
+    const dryFlopCBet = feat.dryFlopCBet;
+    const secondBarrel = feat.secondBarrel;
+    const nutBlocker = feat.nutBlocker;
+    const flushSuits = feat.flushSuits;
+    const trapEligible = feat.trapEligible;
+    const strength = postflopStrength(ai.cards, board, { made, draws, texture });
     const late = state.phase === "turn" || state.phase === "river";
-    const frac = boardBetFraction(wet);
 
-    const nutted = made >= 0.855;
-    const strongMade = made >= 0.6 && made < 0.855;
-    const marginal = made >= 0.42 && made < 0.6;
-    const strongDraw = draws.bonus >= 0.16;
-    const air = made < 0.32 && draws.bonus < 0.1;
-    const multiway = ctx.activeCount >= 3;
     const committed =
       (ctx.spr <= 3 && made >= 0.76) ||
       (ctx.spr <= 1.8 && made >= 0.66 && !texture.monotone);
-    const deepSinglePair = ctx.spr >= 7 && made >= 0.36 && made < 0.75 && draws.bonus < 0.16;
-    const dryFlopCBet =
-      state.phase === "flop" &&
-      ctx.activeCount === 2 &&
-      state.preflopAggressorId === ai.id &&
-      wet < 0.4;
-    const secondBarrel =
-      state.phase === "turn" &&
-      ctx.activeCount === 2 &&
-      state.preflopAggressorId === ai.id &&
-      state.prevStreetAggressorId === ai.id &&
-      board.length === 4 &&
-      board[3].value >= 13;
-    const nutBlocker = hasNutBlocker(ai.cards, board);
-    const flushSuits = boardFlushSuits(board);
-    const trapEligible = made >= 0.86 || (draws.flushDraw && (draws.oesd || draws.gutshot));
 
     if (ctx.toCall === 0) {
       // 浅筹码套池交给下面的正常下注逻辑（原来直接超池全下，只会被更强的牌跟）
 
       // 不利位置用顶级成牌或同花 + 顺子双抽设伏，等待后位下注后反加（致命牌面不设伏）
-      if (!deadlyBoard && !ctx.inPosition && trapEligible && Math.random() < 0.25 + (1 - prof.aggr) * 0.15) {
-        ai.trapChecked = true;
+      if (maybeTrapCheck(ai, ctx, trapEligible, deadlyBoard, 0.25 + (1 - prof.aggr) * 0.15)) {
         return { action: "check" };
       }
 
       // 对手过牌后弃牌率极高 → 后位偷鸡加成
-      let bluffBoost = 0;
-      const checkedOpps = state.players.filter((p) => p.id !== ai.id && !p.folded && p.checkedThisStreet);
-      if (ctx.inPosition && checkedOpps.length > 0) {
-        const rates = checkedOpps.map((p) => opponentRead(p.id).foldRate);
-        const avg = rates.reduce((a, b) => a + b, 0) / rates.length;
-        bluffBoost = clamp01((avg - 0.42) * 0.55);
-      }
-
+      const bluffBoost = checkThroughBluffBoost(ai, ctx);
       const size = Math.min(ai.chips, Math.max(BB, Math.round((state.pot * frac) / 10) * 10));
 
       if (nutted) {
@@ -1615,11 +1631,7 @@
       }
 
       // 河牌同花面且没有任何该花色底牌，纯空气不再盲目送钱
-      if (
-        state.phase === "river" &&
-        texture.flushPossible &&
-        !ai.cards.some((c) => flushSuits.includes(c.suit))
-      ) {
+      if (riverFlushBlockerCheck(ai, texture, flushSuits, false, false)) {
         return { action: "check" };
       }
 
@@ -1645,29 +1657,13 @@
     }
 
     // 致命牌面先于设伏分支校验：对子 / 两对 / 三条不反加，非极便宜大注 / 全下直接弃牌
-    const pfMadeCat = (evaluateBest([...ai.cards, ...board]) || { category: 0 }).category;
     const isBigBet = ctx.toCall > Math.max(BB, priorPot * 0.5);
-    if (deadlyBoard && pfMadeCat <= 3) {
-      ai.trapChecked = false;
-      if (pfMadeCat >= 1 && ctx.toCall < ai.chips && isBigBet && !strongDraw && ctx.potOdds > 0.22) {
-        return { action: "fold" };
-      }
-    }
+    const guarded = deadlyBoardGuard(ai, ctx, { deadlyBoard, madeCat, strongDraw, isBigBet, clearOnHighCard: true });
+    if (guarded) return guarded;
 
     // 本街曾设伏过牌，后位下注后立即 Check-Raise；清标记避免重复反加循环
-    if (ai.trapChecked) {
-      ai.trapChecked = false;
-      if ((ctx.raises <= 1 && !ai.raiseLocked) || pfMadeCat >= 4) {
-        if (ctx.toCall >= ai.chips) return { action: "allin" };
-        const trapRaiseTo = clampRaiseTarget(
-          ai,
-          state.currentBet + Math.max(state.minRaise, Math.round(((state.pot + ctx.toCall) * 0.7) / 10) * 10)
-        );
-        if (trapRaiseTo >= ai.bet + ai.chips) return { action: "allin" };
-        if (trapRaiseTo > state.currentBet) return { action: "raise", raiseTo: trapRaiseTo };
-        return { action: "allin" };
-      }
-    }
+    const trapRaise = trapCheckRaise(ai, ctx, madeCat);
+    if (trapRaise) return trapRaise;
 
     const read = ctx.lastAggressor >= 0 ? opponentRead(ctx.lastAggressor) : { caution: 0.35, foldRate: 0.4, bluffCatcherBoost: 0 };
     // 翻牌圈 / 转牌圈降低弃牌门槛（顶对几乎必跟一枪），河牌圈维持高谨慎度
@@ -1689,7 +1685,6 @@
       const drawCall = draws.bonus >= 0.2 && ctx.potOdds <= 0.4;
       // 致命牌面上对子 / 两对 / 三条一律不接全下：这类牌通常已被同花、顺子反超，
       // 只剩听葫芦的补牌，按赔率接是送筹码（除非价格极便宜）
-      const madeCat = (evaluateBest([...ai.cards, ...board]) || { category: 0 }).category;
       if (deadlyBoard && !cheapAllIn && madeCat >= 1 && madeCat <= 3) return { action: "fold" };
       if (strength >= 0.82 || nutted || cheapAllIn || topPairCall || drawCall) return { action: "allin" };
       return { action: "fold" };
@@ -1697,7 +1692,7 @@
     if (deepSinglePair && ctx.raises >= 2 && isBigBet) return { action: "fold" };
 
     // 本街已被加注过（raises >= 2）→ 不再反加；面对第一枪下注（raises === 1）允许两对以上加注（致命牌面禁止三条及以下价值反加）
-    const canValueRaise = !(deadlyBoard && pfMadeCat <= 3);
+    const canValueRaise = !(deadlyBoard && madeCat <= 3);
     if (canValueRaise && ((nutted && ctx.raises <= 1) || (ctx.raises <= 1 && made >= 0.76 && Math.random() < 0.32 + prof.aggr * 0.52))) {
       const raiseTo = raiseFacingBet(ai, wet, ctx.toCall, made);
       if (raiseTo > 0) return { action: "raise", raiseTo };
@@ -1840,6 +1835,125 @@
   /* =========================================================
      游戏核心状态与流程
      ========================================================= */
+  /* ===== 局间稳态存档（localStorage · 全部 try / catch 兜底，兼容无痕模式） ===== */
+  function saveProgress() {
+    // 只在局间稳态（idle / ended）落盘：发牌与各街下注途中绝不写存档，保证局中退出重进回到发牌前
+    if (!state || (state.phase !== "idle" && state.phase !== "ended")) return;
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          seatCount: state.seatCount,
+          locked: state.locked,
+          handNo: state.handNo,
+          dealerIndex: state.dealerIndex,
+          // 只存轻量字段：profile 里的台词大对象不进存储
+          players: state.players.map((p) => ({ id: p.id, name: p.name, avatar: p.avatar, chips: p.chips })),
+          reads: state.reads,
+          readOwners: state.readOwners,
+        })
+      );
+    } catch (err) {
+      /* 无痕模式 / 存储受限：静默跳过，不影响正常游玩 */
+    }
+  }
+
+  function clearProgress() {
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch (err) {
+      /* 无痕模式 / 存储受限：静默跳过 */
+    }
+  }
+
+  function profileByName(name) {
+    return AI_PROFILES.find((prof) => prof.name === name) || FALLBACK_PROFILE;
+  }
+
+  /* 从存档回填一名玩家：只信任轻量数据，其余牌面 / 下注字段一律复位成干净局间态 */
+  function restorePlayer(light, index) {
+    return {
+      id: index,
+      name: light.name,
+      avatar: light.avatar,
+      isHuman: index === 0,
+      profile: index === 0 ? null : profileByName(light.name),
+      chips: light.chips,
+      cards: [],
+      bet: 0,
+      totalBet: 0,
+      folded: false,
+      allIn: false,
+      acted: false,
+      actionText: "",
+      handName: "",
+      winner: false,
+      bubble: "",
+      bubbleTimer: null,
+    };
+  }
+
+  function loadProgress() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== "object") return null;
+      if (data.seatCount !== 4 && data.seatCount !== 6) return null;
+      if (!Array.isArray(data.players) || data.players.length !== data.seatCount) return null;
+
+      const playersOk = data.players.every(
+        (p) =>
+          p &&
+          typeof p.name === "string" &&
+          typeof p.avatar === "string" &&
+          typeof p.chips === "number" &&
+          Number.isFinite(p.chips) &&
+          p.chips >= 0
+      );
+      if (!playersOk) return null;
+
+      return {
+        seatCount: data.seatCount,
+        locked: !!data.locked,
+        handNo: Number.isInteger(data.handNo) && data.handNo >= 0 ? data.handNo : 0,
+        dealerIndex:
+          Number.isInteger(data.dealerIndex) && data.dealerIndex >= 0 && data.dealerIndex < data.seatCount
+            ? data.dealerIndex
+            : 0,
+        players: data.players,
+        reads: data.reads && typeof data.reads === "object" ? data.reads : {},
+        readOwners: data.readOwners && typeof data.readOwners === "object" ? data.readOwners : {},
+      };
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /* 用存档还原成干净局间态：handNo > 0 显示「下一局」，handNo === 0 显示「开始牌局」 */
+  function restoreState(saved) {
+    state.seatCount = saved.seatCount;
+    state.locked = saved.locked;
+    state.handNo = saved.handNo;
+    state.dealerIndex = saved.dealerIndex;
+    state.players = saved.players.map((light, i) => restorePlayer(light, i));
+    state.reads = saved.reads;
+    state.readOwners = saved.readOwners;
+    state.phase = saved.handNo > 0 ? "ended" : "idle";
+    state.deck = [];
+    state.board = [];
+    state.pot = 0;
+    state.currentBet = 0;
+    state.minRaise = BB;
+    state.turnIndex = -1;
+    state.busy = false;
+    state.revealAll = false;
+    state.message =
+      saved.handNo > 0
+        ? `已回到牌桌 · 点击「下一局」继续（${state.seatCount}人局） · 盲注 $${SB} / $${BB}`
+        : `点击「开始牌局」入座（${state.seatCount}人局） · 盲注 $${SB} / $${BB}`;
+  }
+
   function freshState() {
     return {
       seatCount: 4,
@@ -1895,7 +2009,7 @@
   };
 
   function say(player, type) {
-    if (!player || player.isHuman || !player.profile || !state) return;
+    if (!player || player.isHuman || !player.profile || !player.profile.lines || !state) return;
     const pool = player.profile.lines[type];
     if (!pool || !pool.length) return;
 
@@ -1974,19 +2088,27 @@
     }
   }
 
+  /* 玩家筹码 < 大盲（只能靠右上角「抢劫」重新上桌，不再自动补币） */
+  function warnPlayerBroke() {
+    if (!state || !state.players[0] || state.players[0].chips >= BB) return;
+    window.CasinoShell && window.CasinoShell.toast("筹码不足，请点击右上角「抢劫」重新搞来 $2,000", 4000);
+  }
+
   async function startHand() {
     if (!state || state.busy) return;
+
+    const me = state.players[0];
+    if (me.chips < BB) {
+      warnPlayerBroke();
+      return;
+    }
+
     clearTimers();
     hideRaisePanel();
 
     state.locked = true;
     state.busy = true;
 
-    const me = state.players[0];
-    if (me.chips < BB) {
-      me.chips = START_CHIPS;
-      window.CasinoShell && window.CasinoShell.toast("你的筹码已补充至 $1,000");
-    }
     replaceBustedAIs();
 
     const n = state.players.length;
@@ -2157,6 +2279,9 @@
 
     state.message = `其余玩家均已弃牌，${winner.name} 独揽底池 ${formatMoney(won)}！`;
     render();
+
+    warnPlayerBroke();
+    saveProgress();
   }
 
   function runShowdown() {
@@ -2264,6 +2389,9 @@
 
     state.message = `摊牌结算：${summary.join(" · ")}`;
     render();
+
+    warnPlayerBroke();
+    saveProgress();
   }
 
   /* 动作入口包装：先同步本街计数，再执行原动作，最后记录对手画像（不改动任何 UI / 音效 / 动画） */
@@ -2279,6 +2407,29 @@
     };
     applyActionCore(player, action, raiseTo);
     recordAction(player, action, before);
+  }
+
+  /**
+   * 重开下注：根据本次加注是否为「完整加注」更新最小加注额，并重置其他玩家的行动权。
+   * player       发起加注者
+   * target       加注后该玩家实际已投入总额（用于抬高 state.currentBet）
+   * raiseBase    本次加注的目标额（用于计算 raiseDiff，与原逻辑一致）
+   * alwaysReopen false 时（全下未抬高注额）不做任何改动
+   */
+  function reopenBetting(player, target, raiseBase = target, alwaysReopen = true) {
+    const raiseDiff = raiseBase - state.currentBet;
+    const fullRaise = raiseDiff >= state.minRaise;
+    if (!alwaysReopen && target <= state.currentBet) return false;
+    if (fullRaise) state.minRaise = raiseDiff;
+    state.currentBet = Math.max(state.currentBet, target);
+    for (const other of state.players) {
+      if (other.id !== player.id && !other.folded && !other.allIn) {
+        if (fullRaise) other.raiseLocked = false;
+        else if (other.acted) other.raiseLocked = true;
+        other.acted = false;
+      }
+    }
+    return fullRaise;
   }
 
   function applyActionCore(player, action, raiseTo = 0) {
@@ -2307,46 +2458,18 @@
       const maxTotal = player.bet + player.chips;
       const target = Math.min(maxTotal, Math.max(state.currentBet + state.minRaise, raiseTo));
       const added = target - player.bet;
-      const raiseDiff = target - state.currentBet;
       commitChips(player, added);
+      // 抬注额以 target 计算（与原逻辑一致），当前注额取实际投入总额
+      reopenBetting(player, player.bet, target);
 
-      const fullRaise = raiseDiff >= state.minRaise;
-      if (fullRaise) {
-        state.minRaise = raiseDiff;
-      }
-      state.currentBet = Math.max(state.currentBet, player.bet);
-
-      for (const other of state.players) {
-        if (other.id !== player.id && !other.folded && !other.allIn) {
-          if (fullRaise) other.raiseLocked = false;
-          else if (other.acted) other.raiseLocked = true;
-          other.acted = false;
-        }
-      }
       player.acted = true;
       player.actionText = player.allIn ? `全下 ${formatMoney(player.bet)}` : `加注到 ${formatMoney(player.bet)}`;
       say(player, player.allIn ? "allin" : "raise");
       sound() && sound().playChip(added);
     } else if (action === "allin") {
       const added = player.chips;
-      const target = player.bet + added;
-      const raiseDiff = target - state.currentBet;
       commitChips(player, added);
-
-      if (target > state.currentBet) {
-        const fullRaise = raiseDiff >= state.minRaise;
-        if (fullRaise) {
-          state.minRaise = raiseDiff;
-        }
-        state.currentBet = target;
-        for (const other of state.players) {
-          if (other.id !== player.id && !other.folded && !other.allIn) {
-            if (fullRaise) other.raiseLocked = false;
-            else if (other.acted) other.raiseLocked = true;
-            other.acted = false;
-          }
-        }
-      }
+      reopenBetting(player, player.bet, player.bet, false);
       player.acted = true;
       player.actionText = `全下 ${formatMoney(player.bet)}`;
       say(player, "allin");
@@ -2694,6 +2817,7 @@
         el.playerSeat.innerHTML = "";
         sound() && sound().playChip(140);
         render();
+        saveProgress();
       });
     }
 
@@ -2737,7 +2861,10 @@
     el.boardCards.innerHTML = "";
     el.playerSeat.innerHTML = "";
     state = freshState();
+    const saved = loadProgress();
+    if (saved) restoreState(saved);
     render();
+    saveProgress();
   }
 
   function destroy() {
@@ -2753,6 +2880,8 @@
   }
 
   function reset() {
+    // 「抢劫」= 清档重来：丢掉旧存档，回到默认 4 人桌 $2,000 并由 init() 重新落盘
+    clearProgress();
     destroy();
     init();
     sound() && sound().playShuffle();

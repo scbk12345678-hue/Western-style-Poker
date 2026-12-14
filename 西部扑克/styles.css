@@ -1,7 +1,5 @@
 :root {
-  --felt-center: #145c38;
   --felt-mid: #0d4227;
-  --felt-edge: #072617;
   --rail-dark: #1c130d;
   --gold: #d4af37;
   --gold-bright: #f4d36a;
@@ -832,49 +830,6 @@ body {
   border-color: rgba(255, 255, 255, 0.22);
 }
 
-@media (max-width: 768px) {
-  :root {
-    --card-w: 70px;
-    --card-h: 102px;
-  }
-
-  .casino-table {
-    padding: 18px 14px;
-    border-radius: 22px 22px 70px 70px;
-    min-height: 460px;
-  }
-
-  .table-gold-trim {
-    border-radius: 16px 16px 62px 62px;
-  }
-
-  .shoe-container {
-    top: 12px;
-    right: 12px;
-    transform: scale(0.84);
-    transform-origin: top right;
-  }
-
-  .controls-bar {
-    justify-content: center;
-  }
-
-  .action-buttons {
-    justify-content: center;
-  }
-
-  .casino-chip {
-    width: 52px;
-    height: 52px;
-  }
-
-  .chip-inner {
-    width: 34px;
-    height: 34px;
-    font-size: 0.72rem;
-  }
-}
-
 /* =========================================================
    模式切换 / 双游戏视图
    ========================================================= */
@@ -1433,29 +1388,58 @@ body {
   transform: none;
 }
 
-/* 6人桌台词气泡防裁切方向覆盖 */
-.holdem-table.table-6 .seat-pos-1 .speech-bubble {
+/* 6人桌台词气泡防裁切方向覆盖（按上下朝向合并：下方两角朝上，顶部一排朝下） */
+/* 下方两角（seat-pos-1 / seat-pos-5）：气泡浮在座位上方 */
+.holdem-table.table-6 .seat-pos-1 .speech-bubble,
+.holdem-table.table-6 .seat-pos-5 .speech-bubble {
   top: auto;
   bottom: calc(100% - 4px);
-  left: 0;
-  right: auto;
   transform: translate(0, 6px);
 }
-.holdem-table.table-6 .seat-pos-1 .speech-bubble.show {
+.holdem-table.table-6 .seat-pos-1 .speech-bubble.show,
+.holdem-table.table-6 .seat-pos-5 .speech-bubble.show {
   transform: translate(0, 0);
 }
-.holdem-table.table-6 .seat-pos-1 .speech-bubble::after {
+.holdem-table.table-6 .seat-pos-1 .speech-bubble::after,
+.holdem-table.table-6 .seat-pos-5 .speech-bubble::after {
   top: 100%;
   bottom: auto;
-  left: 28px;
-  right: auto;
   border-top-color: var(--gold);
   border-bottom-color: transparent;
 }
+.holdem-table.table-6 .seat-pos-1 .speech-bubble {
+  left: 0;
+  right: auto;
+}
+.holdem-table.table-6 .seat-pos-1 .speech-bubble::after {
+  left: 28px;
+  right: auto;
+}
+.holdem-table.table-6 .seat-pos-5 .speech-bubble {
+  left: auto;
+  right: 0;
+}
+.holdem-table.table-6 .seat-pos-5 .speech-bubble::after {
+  left: auto;
+  right: 28px;
+}
 
-.holdem-table.table-6 .seat-pos-2 .speech-bubble {
+/* 顶部一排（seat-pos-2 / 3 / 4）：气泡浮在座位下方 */
+.holdem-table.table-6 .seat-pos-2 .speech-bubble,
+.holdem-table.table-6 .seat-pos-3 .speech-bubble,
+.holdem-table.table-6 .seat-pos-4 .speech-bubble {
   top: calc(100% - 4px);
   bottom: auto;
+}
+.holdem-table.table-6 .seat-pos-2 .speech-bubble::after,
+.holdem-table.table-6 .seat-pos-3 .speech-bubble::after,
+.holdem-table.table-6 .seat-pos-4 .speech-bubble::after {
+  top: auto;
+  bottom: 100%;
+  border-top-color: transparent;
+  border-bottom-color: var(--gold);
+}
+.holdem-table.table-6 .seat-pos-2 .speech-bubble {
   left: 0;
   right: auto;
   transform: translate(0, -6px);
@@ -1464,17 +1448,10 @@ body {
   transform: translate(0, 0);
 }
 .holdem-table.table-6 .seat-pos-2 .speech-bubble::after {
-  top: auto;
-  bottom: 100%;
   left: 28px;
   right: auto;
-  border-top-color: transparent;
-  border-bottom-color: var(--gold);
 }
-
 .holdem-table.table-6 .seat-pos-3 .speech-bubble {
-  top: calc(100% - 4px);
-  bottom: auto;
   left: 50%;
   right: auto;
   transform: translate(-50%, -6px);
@@ -1483,18 +1460,11 @@ body {
   transform: translate(-50%, 0);
 }
 .holdem-table.table-6 .seat-pos-3 .speech-bubble::after {
-  top: auto;
-  bottom: 100%;
   left: 50%;
   right: auto;
   transform: translateX(-50%);
-  border-top-color: transparent;
-  border-bottom-color: var(--gold);
 }
-
 .holdem-table.table-6 .seat-pos-4 .speech-bubble {
-  top: calc(100% - 4px);
-  bottom: auto;
   left: auto;
   right: 0;
   transform: translate(0, -6px);
@@ -1503,31 +1473,8 @@ body {
   transform: translate(0, 0);
 }
 .holdem-table.table-6 .seat-pos-4 .speech-bubble::after {
-  top: auto;
-  bottom: 100%;
   left: auto;
   right: 28px;
-  border-top-color: transparent;
-  border-bottom-color: var(--gold);
-}
-
-.holdem-table.table-6 .seat-pos-5 .speech-bubble {
-  top: auto;
-  bottom: calc(100% - 4px);
-  left: auto;
-  right: 0;
-  transform: translate(0, 6px);
-}
-.holdem-table.table-6 .seat-pos-5 .speech-bubble.show {
-  transform: translate(0, 0);
-}
-.holdem-table.table-6 .seat-pos-5 .speech-bubble::after {
-  top: 100%;
-  bottom: auto;
-  left: auto;
-  right: 28px;
-  border-top-color: var(--gold);
-  border-bottom-color: transparent;
 }
 
 /* 玩家座位 */
@@ -1766,6 +1713,28 @@ body {
 }
 
 @media (max-width: 768px) {
+  :root {
+    --card-w: 70px;
+    --card-h: 102px;
+  }
+
+  .casino-table {
+    padding: 18px 14px;
+    border-radius: 22px 22px 70px 70px;
+    min-height: 460px;
+  }
+
+  .table-gold-trim {
+    border-radius: 16px 16px 62px 62px;
+  }
+
+  .shoe-container {
+    top: 12px;
+    right: 12px;
+    transform: scale(0.84);
+    transform-origin: top right;
+  }
+
   .casino-app {
     padding-top: max(8px, env(safe-area-inset-top, 0px));
     padding-right: max(10px, env(safe-area-inset-right, 0px));
@@ -1931,6 +1900,25 @@ body {
     left: 8px;
     width: auto;
   }
+
+  .controls-bar {
+    justify-content: center;
+  }
+
+  .action-buttons {
+    justify-content: center;
+  }
+
+  .casino-chip {
+    width: 52px;
+    height: 52px;
+  }
+
+  .chip-inner {
+    width: 34px;
+    height: 34px;
+    font-size: 0.72rem;
+  }
 }
 
 /* =========================================================
@@ -1938,30 +1926,15 @@ body {
    解决：整页被撑出滚动条、顶栏与底栏被挤出首屏
    ========================================================= */
 @media (max-width: 640px) {
-  /* ---------- 1. 锁死单屏容器 ---------- */
-  /* 使用 position: fixed; inset: 0 配合 width/height: auto，让容器直接由 top: 0 / bottom: 0
-     贴合真实物理屏幕上下边缘（含底部安全区），不再使用会动态缩水且可能漏出底部安全区的
-     100dvh，也不使用 height: 100% 覆盖 bottom: 0。 */
+  /* ---------- 1. 锁死单屏容器 ----------
+     共有的 width / height / overflow / .casino-app position:fixed; inset:0 基座
+     已上移到文末的联合媒体查询，这里只保留竖屏特有的取值。 */
   html,
   body {
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    max-height: none;
-    overflow: hidden;
-    overscroll-behavior: none;
     background: #0f1612;
   }
 
   .casino-app {
-    position: fixed;
-    inset: 0;
-    width: auto;
-    height: auto;
-    max-width: none;
-    min-height: 0;
-    max-height: none;
-    overflow: hidden;
     gap: 6px;
     padding-top: calc(env(safe-area-inset-top, 0px) + 10px);
     padding-right: max(10px, env(safe-area-inset-right, 0px));
@@ -2379,30 +2352,15 @@ body {
     --ls-font-s: clamp(0.52rem, calc(var(--app-height, 100svh) * 0.0235), 0.68rem);
   }
 
-  /* ---------- 1. 零滚动条：html / body / .casino-app 锁死一屏 ---------- */
-  /* 与竖屏一致：使用 position: fixed; inset: 0 配合 width/height: auto 贴合全屏，
-     避免 100dvh 随 Safari 工具栏动画逐帧变化或漏出底部安全区黑边，
-     也避免 height: 100% 覆盖 bottom: 0。 */
+  /* ---------- 1. 零滚动条：html / body / .casino-app 锁死一屏 ----------
+     与竖屏共有的 width / height / overflow / .casino-app position:fixed; inset:0 基座
+     已上移到文末的联合媒体查询，这里只保留横屏特有的取值。 */
   html,
   body {
-    width: 100%;
-    height: 100%;
-    min-height: 0;
-    max-height: none;
-    overflow: hidden;
-    overscroll-behavior: none;
     background: #0b0d0f;
   }
 
   .casino-app {
-    position: fixed;
-    inset: 0;
-    width: auto;
-    height: auto;
-    max-width: none;
-    min-height: 0;
-    max-height: none;
-    overflow: hidden;
     gap: clamp(2px, calc(var(--app-height, 100svh) * 0.008), 6px);
     /* 横屏下灵动岛在左右两侧、手势条在底部，逐边避让 */
     padding-top: max(2px, env(safe-area-inset-top, 0px));
@@ -2840,6 +2798,7 @@ body {
   }
 
   .holdem-table:not(.table-6) .seat-pos-2 .seat-top,
+  .holdem-table.table-6 .seat-pos-3 .seat-top,
   .player-seat-wrap .seat .seat-top {
     flex: 0 0 auto;
     width: auto;
@@ -2847,6 +2806,7 @@ body {
   }
 
   .holdem-table:not(.table-6) .seat-pos-2 .seat-info,
+  .holdem-table.table-6 .seat-pos-3 .seat-info,
   .player-seat-wrap .seat .seat-info {
     flex-direction: row;
     align-items: baseline;
@@ -2873,6 +2833,7 @@ body {
   }
 
   .holdem-table:not(.table-6) .seat-pos-2 .seat-cards,
+  .holdem-table.table-6 .seat-pos-3 .seat-cards,
   .player-seat-wrap .seat .seat-cards {
     flex: 0 0 auto;
     min-height: 0;
@@ -2880,6 +2841,7 @@ body {
   }
 
   .holdem-table:not(.table-6) .seat-pos-2 .seat-meta,
+  .holdem-table.table-6 .seat-pos-3 .seat-meta,
   .player-seat-wrap .seat .seat-meta {
     flex-direction: column;
     gap: 0;
@@ -2940,6 +2902,10 @@ body {
     gap: 2px;
   }
 
+  .holdem-table.table-6 .seat-pos-3 .seat-cards {
+    gap: 3px;
+  }
+
   .holdem-table.table-6 .seat-pos-1 {
     top: auto;
     bottom: 15%;
@@ -2988,30 +2954,6 @@ body {
     right: 2px;
     left: auto;
     transform: none;
-  }
-
-  .holdem-table.table-6 .seat-pos-3 .seat-top {
-    flex: 0 0 auto;
-    width: auto;
-    gap: 4px;
-  }
-
-  .holdem-table.table-6 .seat-pos-3 .seat-info {
-    flex-direction: row;
-    align-items: baseline;
-    gap: 5px;
-  }
-
-  .holdem-table.table-6 .seat-pos-3 .seat-cards {
-    flex: 0 0 auto;
-    min-height: 0;
-    gap: 3px;
-  }
-
-  .holdem-table.table-6 .seat-pos-3 .seat-meta {
-    flex-direction: column;
-    gap: 0;
-    min-height: 0;
   }
 
   /* ---------- 4.5 中央公共牌区 / 底池 / 台词 ---------- */
@@ -3252,7 +3194,32 @@ body {
    避免 WebKit 在 3D 卡牌重绘时对负边距底栏的 GPU 瓦片进行裁剪/失效而闪现底黑边。
    ========================================================================= */
 @media (max-width: 640px), (orientation: landscape) and (max-height: 500px) and (max-width: 1024px) {
-  /* ---------- 1. 底栏：独立层叠上下文，层级高于牌桌、低于 Toast ---------- */
+  /* ---------- 1. 锁屏基座（竖屏 / 横屏共用） ----------
+     使用 position: fixed; inset: 0 配合 width/height: auto，让容器直接由 top: 0 / bottom: 0
+     贴合真实物理屏幕上下边缘（含底部安全区），不再使用会动态缩水且可能漏出底部安全区的
+     100dvh，也不使用 height: 100% 覆盖 bottom: 0。 */
+  html,
+  body {
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  .casino-app {
+    position: fixed;
+    inset: 0;
+    width: auto;
+    height: auto;
+    max-width: none;
+    min-height: 0;
+    max-height: none;
+    overflow: hidden;
+  }
+
+  /* ---------- 2. 底栏：独立层叠上下文，层级高于牌桌、低于 Toast ---------- */
   .controls-bar {
     z-index: 50;
     isolation: isolate;
@@ -3260,23 +3227,10 @@ body {
     transition: none;
   }
 
-  /* ---------- 2. 牌桌：隔离座位与 3D 卡牌的层叠上下文，避免穿透到加注面板上方 ---------- */
+  /* ---------- 3. 牌桌：隔离座位与 3D 卡牌的层叠上下文，避免穿透到加注面板上方 ---------- */
   .table-wrapper {
     position: relative;
     z-index: 1;
     isolation: isolate;
-  }
-
-  /* ---------- 3. 加注面板：保留浮层层级与触摸响应 ---------- */
-  .raise-panel {
-    z-index: 40;
-    pointer-events: auto;
-  }
-
-  /* ---------- 4. 首帧占位：底栏在 JS 初始化前后高度一致 ----------
-     两个 .game-controls 里始终只有一个可见（另一个带 .hidden 为 display:none），
-     这里显式保证隐藏的那个完全不参与布局，杜绝加载瞬间出现「双控制栏」把底栏顶高一截。 */
-  .game-controls.hidden {
-    display: none !important;
   }
 }
